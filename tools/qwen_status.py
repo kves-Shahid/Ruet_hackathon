@@ -31,3 +31,11 @@ print("QWEN proposals by status:", dict(counts))
 if sample:
     print("QWEN sample for:", sample["text"][:100])
     print("   candidates:", json.dumps(sample.get("candidates"), ensure_ascii=False)[:500])
+
+src = collections.Counter()
+tpath = os.path.join(os.environ.get("AUDIT_DIR", "audit"), "translations.jsonl")
+if os.path.exists(tpath):
+    with open(tpath, encoding="utf-8") as fh:
+        for line in fh:
+            src[json.loads(line).get("probe", {}).get("source", "?")] += 1
+print("INSTALLED TRANSLATIONS by deciding model:", dict(src))

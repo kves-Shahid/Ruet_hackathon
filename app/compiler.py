@@ -43,6 +43,7 @@ class Compiler:
         self.cache: dict[str, dict] = {}
         self.inflight: dict[str, asyncio.Task] = {}
         self.on_compiled = on_compiled
+        self.sources: dict[str, int] = {}   # which model produced each installed translation
 
     async def compile_rule_raw(self, text: str, deadline: float, feedback: str | None = None) -> dict:
         raise NotImplementedError
@@ -102,10 +103,15 @@ class Compiler:
                          + (f" Features with the window the text mentions: {hint}." if hint else ""))
         return " ".join(notes) + " Answer again with the full JSON."
 
-    async def _one(self, text: str, deadline: float, feedback: str | None) -> dict:
+    async def _one(self, text: str, deadline: float, feedback: str | None, source: str = "groq") -> dict:
         remaining = deadline - time.monotonic()
-        raw = await asyncio.wait_for(self.compile_rule_raw(text, deadline, feedback), remaining)
-        return normalize(raw)
+        if source == "qwen":
+            raw = await asyncio.wait_for(qwen_translate(self, text, deadline), remaining)  # type: ignore[arg-type]
+        else:
+            raw = await asyncio.wait_for(self.compile_rule_raw(text, deadline, feedback), remaining)
+        rule = normalize(raw)
+        rule["_source"] = source
+        return rule
 
     fallback_first = os.environ.get("NW_FALLBACK_FIRST", "0") == "1"
 
@@ -119,6 +125,7 @@ class Compiler:
         except Exception:
             return None
         fixed, report, problems = self._check(text, rule, confirm_undefined=False)
+        fixed["_source"] = "deterministic"
         return (fixed, report) if report.ok and not problems.get("unknown") else None
 
     async def _compile_verified(self, text: str, deadline: float) -> tuple[dict, bool]:
@@ -137,12 +144,14 @@ class Compiler:
         return self._finish(text, best)
 
     def _finish(self, text: str, best: tuple[dict, prober.ProbeReport]) -> tuple[dict, bool]:
+        source = best[0].pop("_source", "recorded" if not self.verify else "groq")
+        self.sources[source] = self.sources.get(source, 0) + 1
         _undefine_unknown(best[0]["when"])  # names that stay unknown read a missing fact
         if not best[1].ok:
             log.warning("translation kept despite failed checks: %s", json.dumps(best[1].failures)[:300])
         if self.on_compiled:
             try:
-                self.on_compiled(text, best[0], best[1].as_dict())
+                self.on_compiled(text, best[0], dict(best[1].as_dict(), source=source))
             except Exception:  # auditing must never break compilation
                 log.exception("audit hook failed")
         return best[0], best[1].ok
@@ -154,7 +163,10 @@ class Compiler:
         best: tuple[dict, prober.ProbeReport] | None = None
         best_problems: dict = {}
         n = max(1, self.parallel if self.verify else 1)
-        tasks = [asyncio.create_task(self._one(text, deadline, None)) for _ in range(n)]
+        sources = ["groq"] * n
+        if getattr(self, "qwen_translate", False) and self.verify:
+            sources.append("qwen")
+        tasks = [asyncio.create_task(self._one(text, deadline, None, src)) for src in sources]
         undefined_answers: list[dict] = []
         try:
             for fut in asyncio.as_completed(tasks):
@@ -163,7 +175,9 @@ class Compiler:
                 except Exception as exc:
                     log.warning("translation failed: %r", exc)
                     continue
+                source = rule.pop("_source", "groq")
                 fixed, report, problems = self._check(text, rule, confirm_undefined=True)
+                fixed["_source"] = source
                 if report.ok:
                     best = (fixed, report)
                     break
@@ -185,7 +199,9 @@ class Compiler:
         if best is not None and not best[1].ok and time.monotonic() < deadline - 1.0:
             try:
                 rule = await self._one(text, deadline, self._feedback(text, best[1], best_problems))
+                source = rule.pop("_source", "groq")
                 fixed, report, _ = self._check(text, rule, confirm_undefined=False)
+                fixed["_source"] = source + "+reask"
                 if report.ok or len(report.failures) < len(best[1].failures):
                     best = (fixed, report)
             except Exception as exc:
@@ -193,7 +209,9 @@ class Compiler:
         elif best is None and time.monotonic() < deadline - 1.0:
             try:
                 rule = await self._one(text, deadline, None)
+                source = rule.pop("_source", "groq")
                 fixed, report, _ = self._check(text, rule, confirm_undefined=False)
+                fixed["_source"] = source
                 best = (fixed, report)
             except Exception as exc:
                 log.warning("last translation attempt failed: %r", exc)
@@ -448,6 +466,13 @@ def _schema() -> dict:
             "$defs": defs}
 
 
+def _qwen_post(url: str, body: dict, timeout: float) -> dict:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
 class GroqCompiler(Compiler):
     URL = "https://api.groq.com/openai/v1/chat/completions"
 
@@ -460,6 +485,10 @@ class GroqCompiler(Compiler):
         # rejected a correct nested answer, and the schema costs ~1.4K tokens per call.
         # json_object mode + local validation + the prober is the production path.
         self.use_schema = os.environ.get("GROQ_STRICT_SCHEMA", "0") == "1"
+        # Local Qwen (Ollama) translates in parallel with Groq when OLLAMA_BASE_URL is set.
+        self.ollama = (os.environ.get("OLLAMA_BASE_URL") or "").rstrip("/")
+        self.qwen_model = os.environ.get("QWEN_MODEL", "qwen3:0.6b")
+        self.qwen_translate = bool(self.ollama) and os.environ.get("NW_QWEN_TRANSLATE", "1") == "1"
         # Groq counts max_completion_tokens against tokens-per-minute, so keep it tight.
         self.max_tokens = int(os.environ.get("GROQ_MAX_TOKENS", "3000"))
 
@@ -539,6 +568,18 @@ def _retry_after(exc: urllib.error.HTTPError, detail: str) -> float:
         val = float(m.group(1)) / (1000.0 if m.group(2).lower() == "ms" else 1.0)
         return min(5.0, max(0.1, val + 0.05))
     return 1.0
+
+
+async def qwen_translate(compiler: "GroqCompiler", text: str, deadline: float) -> dict:
+    """One translation by the local Qwen model through Ollama (same prompt as Groq)."""
+    body = {"model": compiler.qwen_model, "stream": False, "format": "json", "think": False,
+            "keep_alive": "24h", "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 600},
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT},
+                         {"role": "user", "content": f"Text: {json.dumps(text, ensure_ascii=False)}"}]}
+    timeout = max(0.5, deadline - time.monotonic() - 0.1)
+    loop = asyncio.get_running_loop()
+    data = await loop.run_in_executor(_GROQ_POOL, _qwen_post, compiler.ollama + "/api/chat", body, timeout)
+    return json.loads(data["message"]["content"])
 
 
 def from_env(on_compiled=None) -> Compiler:

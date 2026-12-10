@@ -24,6 +24,16 @@ class Mock(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         Mock.calls.append(body)
+        if self.path == "/api/chat":                       # Ollama (local Qwen)
+            good = dict(BUGGY, when={"all": [{"fact": "f.failed_logins_45m", "op": "gte", "value": 2},
+                                             {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 60}]},
+                        stop=False)
+            out = {"message": {"content": json.dumps(good)}}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(out).encode())
+            return
         if Mock.rate_limit_first and len(Mock.calls) == 1:
             self.send_response(429)
             self.end_headers()
@@ -111,3 +121,18 @@ def test_empty_generation_retries_with_low_reasoning():
         Mock.empty_unless_low = False
     assert [c["reasoning_effort"] for c in Mock.calls][:2] == ["medium", "low"]
     assert rule["when"]["all"][0]["op"] == "gte"
+
+
+def test_local_qwen_decides_when_groq_is_unavailable():
+    srv = _serve()
+    try:
+        comp = GroqCompiler("", model="openai/gpt-oss-20b")      # no Groq key
+        comp.ollama = f"http://127.0.0.1:{srv.server_port}"
+        comp.qwen_translate = True
+        rule = asyncio.run(comp.compile_text(R03, time.monotonic() + 6))
+    finally:
+        srv.shutdown()
+    qwen_calls = [c for c in Mock.calls if c.get("model", "").startswith("qwen")]
+    assert qwen_calls and qwen_calls[0]["format"] == "json" and qwen_calls[0]["think"] is False
+    assert rule["when"]["all"][0] == {"fact": "f.failed_logins_45m", "op": "gte", "value": 2}
+    assert comp.sources == {"qwen": 1}

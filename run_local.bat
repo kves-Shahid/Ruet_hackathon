@@ -45,9 +45,11 @@ echo STEP edge_no_llm >> "%LOG%"
 echo [4/7] Edge suite, 1000 cases over HTTP, production path (Groq + checks + fallback)...
 echo STEP edge_http_production >> "%LOG%"
 %DC% exec -T api python tools/edge_runner.py fixtures/edge_suite_1000.json --url http://127.0.0.1:8000 --parallel 8 --show 15 >> "%LOG%" 2>&1
-echo [5/7] Groq alone vs reference on every suite rule text...
+echo [5/7] Groq alone, then Qwen alone, vs reference on every suite rule text...
 echo STEP groq_vs_reference >> "%LOG%"
-%DC% exec -T api python tools/groq_vs_reference.py fixtures/edge_suite_1000.json --concurrency 4 >> "%LOG%" 2>&1
+%DC% exec -T api python tools/groq_vs_reference.py fixtures/edge_suite_1000.json --concurrency 4 --model groq >> "%LOG%" 2>&1
+echo STEP qwen_vs_reference >> "%LOG%"
+%DC% exec -T api python tools/groq_vs_reference.py fixtures/edge_suite_1000.json --concurrency 2 --model qwen >> "%LOG%" 2>&1
 echo [6/7] Live Groq evaluation (14 desk-style rules + Night 0)...
 echo STEP groq_eval >> "%LOG%"
 %DC% exec -T api python tools/groq_eval.py >> "%LOG%" 2>&1

@@ -32,14 +32,21 @@ def texts_of(suite: dict) -> list[str]:
     return sorted(out)
 
 
-async def main_async(path: str, concurrency: int) -> int:
+async def main_async(path: str, concurrency: int, model: str) -> int:
     key = os.environ.get("GROQ_API_KEY", "").strip()
-    if not key:
-        print("GROQ_API_KEY not set; skipping")
-        return 0
     with open(path, encoding="utf-8") as fh:
         texts = texts_of(json.load(fh))
-    comp = GroqCompiler(key)
+    comp = GroqCompiler(key if model == "groq" else "")
+    if model == "groq":
+        if not key:
+            print("GROQ_API_KEY not set; skipping")
+            return 0
+        comp.qwen_translate = False
+    else:
+        if not comp.ollama:
+            print("OLLAMA_BASE_URL not set; skipping")
+            return 0
+        comp.qwen_translate, comp.parallel = True, 0   # Qwen only
     gate = asyncio.Semaphore(concurrency)
     rows = []
 
@@ -63,7 +70,7 @@ async def main_async(path: str, concurrency: int) -> int:
     await asyncio.gather(*(one(t) for t in texts))
     ok = sum(r["ok"] for r in rows)
     lat = sorted(r["s"] for r in rows)
-    print(f"GROQ ALONE vs reference: {ok}/{len(rows)} rule texts correct "
+    print(f"{model.upper()} ALONE vs reference: {ok}/{len(rows)} rule texts correct "
           f"({sum(r['verified'] for r in rows)} passed every check); latency p50 {lat[len(lat) // 2]}s, "
           f"max {lat[-1]}s (budget 6s); {time.monotonic() - t0:.0f}s total")
     for r in rows:
@@ -76,8 +83,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("suite")
     ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--model", choices=["groq", "qwen"], default="groq")
+    ap.add_argument("--budget", type=float, default=6.0)
     a = ap.parse_args()
-    return asyncio.run(main_async(a.suite, a.concurrency))
+    return asyncio.run(main_async(a.suite, a.concurrency, a.model))
 
 
 if __name__ == "__main__":
