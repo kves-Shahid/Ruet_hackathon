@@ -1,5 +1,10 @@
 # Constraints per phase, how each is solved, and the options
 
+**Division of labour:** the LLMs (Groq, local Qwen) only translate each English rule into
+rule JSON, once, when a ruleset arrives. Every decision on every event — approve / hold /
+decline, reason codes, facts, balances, freezes — is computed deterministically in Python
+from that JSON (`app/engine.py`, `app/sessions.py`). No LLM call happens per event.
+
 Measured facts are marked **(measured)**. Options marked ★ are the current setting.
 
 ## 1. Intake and validation (7 marks)
@@ -28,6 +33,7 @@ Measured facts are marked **(measured)**. Options marked ★ are the current set
 | Capacity per Dhaka clock hour, never refunded | Counter keyed `YYYY-MM-DDTHH` of `ts` (+06:00) | — |
 | Several matching rules with different decisions — **not specified** | Most severe wins, reasons de-duplicated in order (`engine.combine`) | ★ severity · first matching rule · ask organizers |
 | Restart loses live nights | State in memory, one worker | Persist to SQLite (slower, more code) |
+| Memory over 4 days **(measured ~4 KB per event)** | Nights released 2 h after `SESSION_END` | `NW_SESSION_TTL_S` |
 
 ## 4. Rule translation by LLMs (18 + 14 marks ride on it)
 
@@ -49,6 +55,7 @@ Measured facts are marked **(measured)**. Options marked ★ are the current set
 | CPU-only inference is slow; must never block a request | Runs in parallel with Groq under the same deadline; loses the race when Groq is healthy, decides when Groq is down | ★ `qwen3:0.6b` (fast, weaker) · `qwen3:1.7b` (better, slower: `QWEN_MODEL`) |
 | Model download at first start | `ollama-init` one-shot pull; auditor retries while it downloads | Pre-pull on the VPS before the lock |
 | Shares CPU with the API | Ollama limited to 2 CPUs / 3 GB | `NW_QWEN_TRANSLATE=0` keeps Qwen as auditor only |
+| A slow local model must not delay Groq | Separate thread pools; at most 2 Qwen calls in flight, extra ones skipped (never queued) | — |
 
 ## 6. Deterministic parser (off by default)
 
@@ -74,3 +81,13 @@ Measured facts are marked **(measured)**. Options marked ★ are the current set
 | Changing the deployment after the deadline scores **zero** | Deploy workflow refuses after the lock; no auto-update | — |
 | Must stay up 4 days | `restart: unless-stopped`; enable Docker on boot | Uptime monitor on `/health` |
 | Groq key must keep working | Fund the account; deterministic fallback + Qwen cover outages | — |
+
+## Still open (cannot be closed from the code)
+
+1. **Multi-rule combination** is not in the documents — current: most severe wins. Ask the organizers.
+2. **Hidden wording** differs from every test set; measured accuracy is 14/14 desk-style rules
+   and 148/148 suite rules, not a guarantee. The prober catches boundary, outcome, keyword and
+   negation slips; it cannot catch a wrong but well-formed structure.
+3. **Local Qwen accuracy** is not yet measured on real hardware (Ollama image still downloading
+   on the dev PC); on CPU it mostly loses the race to Groq and matters when Groq is down.
+4. **VPS**: HTTPS, uptime and the live Groq check must be verified there before 10 PM.

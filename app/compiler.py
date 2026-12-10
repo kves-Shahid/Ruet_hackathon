@@ -26,7 +26,11 @@ from .keywords import (ALL_FACTS, BUILTINS, DECISIONS, EVENT_FIELDS, FEATURES,
 log = logging.getLogger("nightwatch.compiler")
 # Groq calls get their own threads so nothing else (e.g. the Qwen auditor) can
 # hold up a compile that has an 8-second request behind it.
-_GROQ_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="groq")
+_GROQ_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=32, thread_name_prefix="groq")
+# Local Qwen runs on the CPU and answers one request at a time; it gets its own small
+# pool so a slow local model can never make Groq calls wait for a thread.
+_QWEN_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="qwen")
+_QWEN_BUSY = {"n": 0}
 COMPILER_VERSION = "nw-compiler-1"
 
 
@@ -587,7 +591,13 @@ async def qwen_translate(compiler: "GroqCompiler", text: str, deadline: float) -
                          {"role": "user", "content": f"Text: {json.dumps(text, ensure_ascii=False)}"}]}
     timeout = max(0.5, deadline - time.monotonic() - 0.1)
     loop = asyncio.get_running_loop()
-    data = await loop.run_in_executor(_GROQ_POOL, _qwen_post, compiler.ollama + "/api/chat", body, timeout)
+    if _QWEN_BUSY["n"] >= 2:
+        raise RuntimeError("local Qwen busy; skipped for this rule")  # never queue behind it
+    _QWEN_BUSY["n"] += 1
+    try:
+        data = await loop.run_in_executor(_QWEN_POOL, _qwen_post, compiler.ollama + "/api/chat", body, timeout)
+    finally:
+        _QWEN_BUSY["n"] -= 1
     return json.loads(data["message"]["content"])
 
 

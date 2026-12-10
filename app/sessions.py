@@ -23,6 +23,8 @@ from .validation import Invalid, validate
 log = logging.getLogger("nightwatch.sessions")
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
 REQUEST_BUDGET_S = 7.5      # answer every request inside the grader's 8 s
+import os as _os
+SESSION_TTL_S = float(_os.environ.get("NW_SESSION_TTL_S", "7200"))  # keep ended nights 2 h
 COMPILE_BUDGET_S = 6.0      # measured from the rules event's arrival
 
 
@@ -64,6 +66,7 @@ class Session:
     arrival: asyncio.Event = field(default_factory=asyncio.Event)
     pump_task: asyncio.Task | None = None
     current: Pending | None = None                # event being processed right now
+    ended_at: float | None = None                 # monotonic time SESSION_END was processed
 
 
 class Manager:
@@ -124,7 +127,15 @@ class Manager:
         except asyncio.TimeoutError:
             return 503, {"error": "TIMEOUT"}
 
+    def _evict_ended(self) -> None:
+        """Release nights that ended long ago (memory over a 4-day evaluation)."""
+        now = time.monotonic()
+        for sid in [k for k, v in self.sessions.items()
+                    if v.ended_at is not None and now - v.ended_at > SESSION_TTL_S and not v.buffer]:
+            del self.sessions[sid]
+
     def _new_session(self, start: dict) -> Session:
+        self._evict_ended()
         cfg = start["config"]
         sess = Session(
             session_id=start["session_id"],
@@ -207,6 +218,8 @@ class Manager:
                 return 200, self._money_out(sess, event)
             if etype == "ANALYST_VERDICT":
                 self._verdict(sess, event)
+            if etype == "SESSION_END":
+                sess.ended_at = time.monotonic()
             return 200, dict(ACK)
         finally:
             sess.history.append(event)

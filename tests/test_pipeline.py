@@ -293,3 +293,23 @@ def test_unverified_translation_is_not_cached():
         return c
     c = asyncio.run(go())
     assert text not in c.cache and len(calls) == 6      # 2 parallel + 1 re-ask, twice; nothing cached
+
+
+def test_ended_nights_are_released_after_ttl():
+    import app.sessions as S
+    end = ev(2, "SESSION_END", "22:30:00")
+
+    async def go():
+        app = make_app(COMPILED)
+        await post(app, start("S-OLD"))
+        await post(app, dict(end, session_id="S-OLD"))
+        dup = await post(app, dict(end, session_id="S-OLD"))         # duplicate still answered
+        old = S.SESSION_TTL_S
+        S.SESSION_TTL_S = -1
+        try:
+            await post(app, start("S-NEW"))                          # triggers the sweep
+        finally:
+            S.SESSION_TTL_S = old
+        return dup, set(app.state.manager.sessions)
+    dup, live = asyncio.run(go())
+    assert dup[0] == 200 and live == {"S-NEW"}
