@@ -137,3 +137,13 @@ def test_unknown_keyword_left_after_reask_reads_missing():
                     "reason": "ACCOUNT_TAKEOVER", "freeze": False, "stop": False}
     rule = asyncio.run(Stubborn().compile_text(text, time.monotonic() + 5))
     assert rule["when"]["fact"] == "UNDEFINED"
+
+
+def test_simplified_double_negation_is_rejected():
+    t = ('If it is not the case that the payment memo is not equal to "Cash", then decline it as an account '
+         "takeover, and don't check any further rules.")
+    then = {"decision": "DECLINE", "reason": "ACCOUNT_TAKEOVER", "freeze": False}
+    simplified = {"when": {"fact": "event.memo", "op": "eq", "value": "Cash"}, "then": then, "stop": True}
+    faithful = {"when": {"not": {"fact": "event.memo", "op": "neq", "value": "Cash"}}, "then": then, "stop": True}
+    assert not prober.probe(t, simplified).ok
+    assert prober.probe(t, faithful).ok

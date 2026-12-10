@@ -159,6 +159,10 @@ def probe(text: str, compiled: dict) -> ProbeReport:
     for lf in numeric:
         if lf["value"] not in phrase_numbers:
             rep.unchecked.append(f"{lf['fact']} {lf['op']} {lf['value']}")
+    neg = negation_failures(text, compiled)
+    if neg:
+        rep.ok = False
+        rep.failures.extend(neg)
     want = parse_outcome(text)
     then = compiled.get("then", {})
     for k in ("decision", "reason", "freeze"):
@@ -167,6 +171,41 @@ def probe(text: str, compiled: dict) -> ProbeReport:
     if "stop" in want and compiled.get("stop") != want["stop"]:
         rep.outcome_fixes["stop"] = want["stop"]
     return rep
+
+
+_NOT_PHRASE = re.compile(r"\bit is not the case that\b", re.I)
+_NEQ_PHRASE = re.compile(r"\bis not equal to\b|\bis something other than\b", re.I)
+
+
+def _count(cond, pred) -> int:
+    n = 0
+    if isinstance(cond, dict):
+        n += 1 if pred(cond) else 0
+        for k in ("all", "any"):
+            for c in cond.get(k, []) if isinstance(cond.get(k), list) else []:
+                n += _count(c, pred)
+        if "not" in cond:
+            n += _count(cond["not"], pred)
+    return n
+
+
+def negation_failures(text: str, compiled: dict) -> list[dict]:
+    """The desk says "it is not the case that" once per `not` and "is not equal to" /
+    "is something other than" once per `neq` (Rule Language §1.7). A translation that
+    simplifies a negation (e.g. not(neq) -> eq) changes the answer for missing facts."""
+    t = strip_quotes(text)
+    want_not, want_neq = len(_NOT_PHRASE.findall(t)), len(_NEQ_PHRASE.findall(t))
+    when = compiled.get("when")
+    got_not = _count(when, lambda c: "not" in c)
+    got_neq = _count(when, lambda c: c.get("op") == "neq")
+    out = []
+    if got_not != want_not:
+        out.append({"problem": f"negation: the text says 'it is not the case that' {want_not} time(s) but the "
+                               f"rule has {got_not} 'not' node(s); keep each as a 'not' over the group it covers"})
+    if got_neq != want_neq:
+        out.append({"problem": f"negation: the text says 'is not equal to' {want_neq} time(s) but the rule has "
+                               f"{got_neq} 'neq' leaf(s); never rewrite neq or simplify double negations"})
+    return out
 
 
 def repair(text: str, compiled: dict) -> tuple[dict, ProbeReport]:

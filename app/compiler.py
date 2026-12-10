@@ -93,6 +93,9 @@ class Compiler:
             notes.append("These boundary checks failed: " + json.dumps(boundary)[:600]
                          + ' Remember: "X or more"/"at least X" is gte, "more than X" is gt, '
                            '"X or less"/"no more than X" is lte, "less than X" is lt.')
+        negation = [f["problem"] for f in report.failures if str(f.get("problem", "")).startswith("negation")]
+        if negation:
+            notes.append(" ".join(negation) + ".")
         if problems.get("unknown"):
             notes.append(f"These are not keywords: {problems['unknown']}. Use exactly one listed keyword "
                          "(built-in facts have no 'f.' prefix; event fields start with 'event.').")
@@ -416,6 +419,7 @@ OP: eq, neq (same JSON type), gt, gte, lt, lte (integers), in, not_in (array), c
 CONVENTIONS (always followed by the desk):
 - "X or more"/"at least X" -> gte X. "X or less"/"no more than X" -> lte X. "more than X" -> gt X. "less than X" -> lt X.
 - "is not equal to"/"is something other than" -> neq. "it is not the case that ..." -> not over that whole group. "is missing or null" -> is_missing.
+- NEVER simplify negations: "it is not the case that X is not equal to V" is {{"not": {{"fact": X, "op": "neq", "value": V}}}}, not eq. A missing fact makes every leaf false (also neq and not_in), so not(neq) and eq differ when the fact is missing.
 - "is one of" -> in, "is none of" -> not_in (keep every element, in order). "contains any of these, ignoring case" -> contains_any.
 - Quoted text values are copied exactly (case, spaces, Bangla). Numbers exactly as written. Booleans true/false. "the number 1" -> 1, "the string \\"7000\\"" -> "7000" (keep the stated type even if odd).
 - Plain-word enum values map to exact codes: rails NPSB, BEFTN, RTGS, INTERNAL; segments STUDENT, SALARIED, BUSINESS, ELDERLY, EXPAT_FAMILY, GENERAL; age bands 18-25, 26-35, 36-45, 46-59, 60+; entry modes ONLINE, POS; verdicts FRAUD, LEGIT; event types as listed below.
