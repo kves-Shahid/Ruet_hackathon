@@ -68,9 +68,10 @@ Run exactly **one** worker: all session state lives in one process.
 | Night 0 over HTTP (grader order, reversed, all duplicated) — local Docker | all OK, worst latency 5 ms |
 | Load test: 10 concurrent nights × 30-request bursts, duplicates, dropped event | PASS, ledger exact, STALE_SEQ correct |
 | Night 0 with **live** Groq compilation (no recorded rules) — local Docker | PASS |
-| Live translation eval, 14 desk-style rules (`tools/groq_eval.py`) | 13/14 → fixes for the 14th (empty generation) in progress |
-| Rule compile latency (gpt-oss-20b, medium reasoning) | 0.6–3.2 s typical, budget 6 s |
-| Test suite | 840 passing (803 written independently from the PDFs) |
+| Live translation eval, 14 desk-style rules (`tools/groq_eval.py`) | **14/14** (runs 1–4 found the issues fixed in the compiler: strict-schema rejection, rate limits, keyword near-misses, false UNDEFINED, empty generations) |
+| Rule compile latency (gpt-oss-20b, medium reasoning, 2 parallel translations) | 0.6–1.5 s typical, worst 4.5 s, budget 6 s |
+| Test suite | 841 passing (803 written independently from the PDFs) |
+| CI (GitHub Actions) | lint, tests, MCP smoke, Docker build, HTTP replay and load test against the container |
 
 ## Tests
 
