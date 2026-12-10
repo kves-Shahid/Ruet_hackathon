@@ -33,8 +33,25 @@ python3 tools/http_replay.py https://nightwatch.example.com --order duplicates
 
 Each run uses a fresh session id, prints every response and the worst latency, and
 exits 0 on PASS. Night 0's recorded translation is preloaded, so this also works before
-the key is set. Then check one **live** compile: watch `docker compose logs -f api`
-while running a replay of a night whose rules are not recorded.
+the key is set.
+
+## 2b. Live Groq check (the key only exists on the VPS)
+
+```bash
+docker compose run --rm --no-deps api python tools/groq_eval.py
+```
+
+It compiles 14 desk-style rules with the real key and prints, per rule, the model's raw
+accuracy, the final accuracy after the prober, and latency, then replays Night 0 with live
+compilation (no recorded rules). Expect `final accuracy 14/14` and every latency under
+the 6 s budget. If the worst latency is above about 4 s, switch to faster reasoning:
+
+```bash
+echo "GROQ_REASONING_EFFORT=low" >> secrets/groq.env && docker compose up -d api
+docker compose run --rm --no-deps api python tools/groq_eval.py     # re-check accuracy
+```
+
+Paste the output to Claude if anything says BAD.
 
 ## 3. Optional: Qwen audit (off the request path)
 

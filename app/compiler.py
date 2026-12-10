@@ -301,8 +301,10 @@ class GroqCompiler(Compiler):
             data = await asyncio.to_thread(self._post, body, timeout)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode(errors="replace")[:500]
-            if self.use_schema and exc.code == 400 and "schema" in detail.lower():
-                log.warning("strict schema rejected, falling back to json_object: %s", detail)
+            if self.use_schema and exc.code == 400:
+                # Strict mode rejected (schema support or json_validate_failed): the
+                # re-ask uses json_object mode; local validation still applies.
+                log.warning("strict schema request failed, falling back to json_object: %s", detail)
                 self.use_schema = False
             raise RuntimeError(f"groq HTTP {exc.code}: {detail}") from None
         content = data["choices"][0]["message"]["content"]

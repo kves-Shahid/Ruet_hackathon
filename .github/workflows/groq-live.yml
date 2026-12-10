@@ -2,12 +2,9 @@ name: groq-live
 
 # Live translation accuracy + Night 0 with real Groq compilation.
 # Needs the repository secret GROQ_API_KEY; skips cleanly without it.
+# Manual only: the key lives on the VPS. Run the same check there (docs/DEPLOY.md, step 2b).
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ["app/compiler.py", "app/prober.py", "fixtures/eval_rules.json", "tools/groq_eval.py",
-             ".github/workflows/groq-live.yml"]
 
 permissions:
   contents: read
