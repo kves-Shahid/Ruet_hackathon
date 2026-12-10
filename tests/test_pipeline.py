@@ -292,4 +292,4 @@ def test_unverified_translation_is_not_cached():
         await c.compile_text(text, _t.monotonic() + 5)
         return c
     c = asyncio.run(go())
-    assert text not in c.cache and len(calls) == 4      # 2 attempts each time, nothing cached
+    assert text not in c.cache and len(calls) == 6      # 2 parallel + 1 re-ask, twice; nothing cached

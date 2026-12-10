@@ -86,9 +86,43 @@ def test_keyword_near_misses_resolve_and_undefined_is_confirmed_once():
             return {"when": answers[len(seen) - 1], "decision": "HOLD", "reason": "CARD_TESTING",
                     "freeze": False, "stop": False}
     c = Scripted()
+    c.parallel = 1                           # sequential: UNDEFINED, then a re-ask with hints
     rule = asyncio.run(c.compile_text(text, time.monotonic() + 5))
     assert rule["when"] == {"fact": "f.card_max_30m", "op": "lt", "value": 200}
     assert seen[0] is None and "f.card_max_30m" in seen[1]
+
+
+def test_parallel_translations_first_passing_wins_and_agreeing_undefined_is_accepted():
+    import asyncio
+    import time
+    from app.compiler import Compiler
+    good = {"fact": "f.small_card_10m", "op": "gte", "value": 3}
+    text = ("Decline it as card testing and keep checking the rest when the same card has made at least 3 "
+            "card payments of 100 Taka or less in the 10 minutes before this one.")
+
+    class Mixed(Compiler):
+        n = 0
+
+        async def compile_rule_raw(self, text, deadline, feedback=None):
+            Mixed.n += 1
+            when = {"fact": "f.card_10m", "op": "gte", "value": 3} if Mixed.n == 1 else good
+            if Mixed.n == 1:
+                await asyncio.sleep(0.01)
+            return {"when": when, "decision": "DECLINE", "reason": "CARD_TESTING", "freeze": False,
+                    "stop": False}
+    assert asyncio.run(Mixed().compile_text(text, time.monotonic() + 5))["when"] == good
+
+    calls = []
+
+    class Undefined(Compiler):
+        async def compile_rule_raw(self, text, deadline, feedback=None):
+            calls.append(feedback)
+            return {"when": {"fact": "UNDEFINED", "op": "gt", "value": 70}, "decision": "DECLINE",
+                    "reason": "ACCOUNT_TAKEOVER", "freeze": False, "stop": False}
+    t2 = "Decline it as an account takeover and keep checking the rest when the risk score is more than 70."
+    c = Undefined()
+    rule = asyncio.run(c.compile_text(t2, time.monotonic() + 5))
+    assert rule["when"]["fact"] == "UNDEFINED" and len(calls) == 2 and t2 in c.cache
 
 
 def test_unknown_keyword_left_after_reask_reads_missing():

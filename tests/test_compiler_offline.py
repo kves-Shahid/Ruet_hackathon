@@ -63,6 +63,7 @@ def test_strict_mode_fallback_then_prober_repairs_boundary_and_stop():
     srv = _serve()
     try:
         comp = GroqCompiler("test-key", model="openai/gpt-oss-20b")
+        comp.parallel = 1                    # one request at a time, to check the HTTP sequence
         comp.use_schema = True               # opt-in mode (GROQ_STRICT_SCHEMA=1)
         comp.URL = f"http://127.0.0.1:{srv.server_port}/openai/v1/chat/completions"
         audit = []
@@ -83,6 +84,7 @@ def test_default_is_json_object_and_rate_limit_is_waited_out():
     srv = _serve()
     try:
         comp = GroqCompiler("test-key", model="openai/gpt-oss-20b")
+        comp.parallel = 1                    # one request at a time, to check the HTTP sequence
         comp.URL = f"http://127.0.0.1:{srv.server_port}/openai/v1/chat/completions"
         t0 = time.monotonic()
         rule = asyncio.run(comp.compile_text(R03, time.monotonic() + 6))
@@ -101,6 +103,7 @@ def test_empty_generation_retries_with_low_reasoning():
     srv = _serve()
     try:
         comp = GroqCompiler("test-key", model="openai/gpt-oss-20b")
+        comp.parallel = 1                    # one request at a time, to check the HTTP sequence
         comp.URL = f"http://127.0.0.1:{srv.server_port}/openai/v1/chat/completions"
         rule = asyncio.run(comp.compile_text(R03, time.monotonic() + 6))
     finally:

@@ -33,10 +33,18 @@ MCP server (stdio, private) ─► probe_rule · replay_night · get_audit
 | Deterministic translation checks and repair | `app/prober.py` |
 | Off-path audit + Qwen proposals | `app/audit.py` |
 
-Design notes and every constraint: `docs/PLAN.md`. Deployment: `docs/DEPLOY.md`. Spec-to-test map and open
+Design notes and every constraint: `docs/PLAN.md`. Deployment: `docs/DEPLOY.md`.
+Video script: `docs/DEMO.md`. Load test: `tools/load_test.py`. Spec-to-test map and open
 assumptions: `docs/contract.md`.
 
 ## Run locally
+
+**Windows + Docker Desktop:** double-click `run_local.bat`. It builds the image, starts the
+container on http://localhost:8000, replays Night 0 over HTTP in three delivery orders,
+runs the load test, and (if `secrets\groq.env` holds `GROQ_API_KEY=...`) the live Groq
+evaluation. Everything is logged to `local_run.log`.
+
+**Any OS, without Docker:**
 
 ```bash
 pip install -r requirements-dev.txt
@@ -46,10 +54,23 @@ pytest -q                          # no network or API key needed
 ```
 
 Environment: `GROQ_API_KEY`, `GROQ_MODEL` (default `openai/gpt-oss-20b`),
-`GROQ_REASONING_EFFORT` (default `medium`), `NW_RECORDED_RULES`, `AUDIT_DIR`,
+`GROQ_REASONING_EFFORT` (default `medium`), `GROQ_MAX_TOKENS` (default 3000),
+`GROQ_STRICT_SCHEMA` (default off; Groq's strict mode rejected a correct nested answer in
+live testing), `NW_RECORDED_RULES`, `AUDIT_DIR`,
 `OLLAMA_BASE_URL` (optional), `QWEN_MODEL` (default `qwen3:0.6b`).
 
 Run exactly **one** worker: all session state lives in one process.
+
+## Measured results
+
+| Check | Result |
+| --- | --- |
+| Night 0 over HTTP (grader order, reversed, all duplicated) — local Docker | all OK, worst latency 5 ms |
+| Load test: 10 concurrent nights × 30-request bursts, duplicates, dropped event | PASS, ledger exact, STALE_SEQ correct |
+| Night 0 with **live** Groq compilation (no recorded rules) — local Docker | PASS |
+| Live translation eval, 14 desk-style rules (`tools/groq_eval.py`) | 13/14 → fixes for the 14th (empty generation) in progress |
+| Rule compile latency (gpt-oss-20b, medium reasoning) | 0.6–3.2 s typical, budget 6 s |
+| Test suite | 840 passing (803 written independently from the PDFs) |
 
 ## Tests
 

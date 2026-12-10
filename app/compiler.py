@@ -67,52 +67,96 @@ class Compiler:
         if verified:  # an unverified translation is used once, never cached
             self.cache[text] = rule
 
+    parallel = int(os.environ.get("NW_PARALLEL_TRANSLATIONS", "2"))
+
+    def _check(self, text: str, rule: dict, confirm_undefined: bool) -> tuple[dict, prober.ProbeReport, dict]:
+        """Deterministic checks; returns (repaired rule, report, problems for feedback)."""
+        if not self.verify:
+            return rule, prober.ProbeReport(ok=True), {}
+        fixed, report = prober.repair(text, rule)
+        unknown = unknown_facts(fixed)
+        undefined = UNDEFINED in _all_facts(fixed["when"])
+        if unknown:
+            report.ok = False
+            report.failures.append({"problem": f"unknown keywords {unknown}"})
+        elif undefined and confirm_undefined:
+            report.ok = False
+            report.failures.append({"problem": "UNDEFINED used"})
+        return fixed, report, {"unknown": unknown, "undefined": undefined}
+
+    @staticmethod
+    def _feedback(text: str, report: prober.ProbeReport, problems: dict) -> str:
+        notes = []
+        boundary = [f for f in report.failures if "number" in f]
+        if boundary:
+            notes.append("These boundary checks failed: " + json.dumps(boundary)[:600]
+                         + ' Remember: "X or more"/"at least X" is gte, "more than X" is gt, '
+                           '"X or less"/"no more than X" is lte, "less than X" is lt.')
+        if problems.get("unknown"):
+            notes.append(f"These are not keywords: {problems['unknown']}. Use exactly one listed keyword "
+                         "(built-in facts have no 'f.' prefix; event fields start with 'event.').")
+        if problems.get("undefined") and not problems.get("unknown"):
+            hint = window_hints(text)
+            notes.append("You used UNDEFINED. Check the keyword table again: use UNDEFINED only if "
+                         "no keyword's meaning fits exactly."
+                         + (f" Features with the window the text mentions: {hint}." if hint else ""))
+        return " ".join(notes) + " Answer again with the full JSON."
+
+    async def _one(self, text: str, deadline: float, feedback: str | None) -> dict:
+        remaining = deadline - time.monotonic()
+        raw = await asyncio.wait_for(self.compile_rule_raw(text, deadline, feedback), remaining)
+        return normalize(raw)
+
     async def _compile_verified(self, text: str, deadline: float) -> tuple[dict, bool]:
-        feedback = None
+        """Round 1: N translations in parallel; the first that passes every check wins.
+        Agreeing UNDEFINED answers confirm each other. Round 2 (if time remains): one
+        re-ask carrying the exact failing checks of the best candidate."""
         best: tuple[dict, prober.ProbeReport] | None = None
-        for attempt in range(2):
-            if time.monotonic() > deadline - 0.3:
-                break
+        best_problems: dict = {}
+        n = max(1, self.parallel if self.verify else 1)
+        tasks = [asyncio.create_task(self._one(text, deadline, None)) for _ in range(n)]
+        undefined_answers: list[dict] = []
+        try:
+            for fut in asyncio.as_completed(tasks):
+                try:
+                    rule = await fut
+                except Exception as exc:
+                    log.warning("translation failed: %r", exc)
+                    continue
+                fixed, report, problems = self._check(text, rule, confirm_undefined=True)
+                if report.ok:
+                    best = (fixed, report)
+                    break
+                if problems.get("undefined") and not problems.get("unknown") and \
+                        not [f for f in report.failures if "number" in f]:
+                    undefined_answers.append(fixed)
+                    if len(undefined_answers) >= 2 and all(
+                            a == undefined_answers[0] for a in undefined_answers):
+                        best = (fixed, prober.ProbeReport(ok=True))   # two agree: confirmed
+                        break
+                if best is None or len(report.failures) < len(best[1].failures):
+                    best, best_problems = (fixed, report), problems
+                elif best is not None and not best[1].ok and len(report.failures) == len(best[1].failures):
+                    pass
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+        if best is not None and not best[1].ok and time.monotonic() < deadline - 1.0:
             try:
-                remaining = deadline - time.monotonic()
-                raw = await asyncio.wait_for(self.compile_rule_raw(text, deadline, feedback), remaining)
-                rule = normalize(raw)
-            except Exception as exc:  # model/network/shape problem: retry once
-                log.warning("compile attempt %d failed: %r", attempt + 1, exc)
-                feedback = f"Your previous answer was invalid: {exc!r:.300}. Answer again."
-                continue
-            if self.verify:
-                fixed, report = prober.repair(text, rule)
-                unknown = unknown_facts(fixed)
-                undefined = UNDEFINED in _all_facts(fixed["when"])
-                if unknown:
-                    report.ok = False
-                    report.failures.append({"problem": f"unknown keywords {unknown}"})
-                elif undefined and attempt == 0:
-                    report.ok = False  # confirm once; a second UNDEFINED is accepted
-                    report.failures.append({"problem": "UNDEFINED used"})
-            else:
-                fixed, report = rule, prober.ProbeReport(ok=True)
-                unknown, undefined = [], False
-            if best is None or (report.ok and not best[1].ok):
+                rule = await self._one(text, deadline, self._feedback(text, best[1], best_problems))
+                fixed, report, _ = self._check(text, rule, confirm_undefined=False)
+                if report.ok or len(report.failures) < len(best[1].failures):
+                    best = (fixed, report)
+            except Exception as exc:
+                log.warning("re-ask failed: %r", exc)
+        elif best is None and time.monotonic() < deadline - 1.0:
+            try:
+                rule = await self._one(text, deadline, None)
+                fixed, report, _ = self._check(text, rule, confirm_undefined=False)
                 best = (fixed, report)
-            if report.ok:
-                break
-            notes = []
-            boundary = [f for f in report.failures if "number" in f]
-            if boundary:
-                notes.append("These boundary checks failed: " + json.dumps(boundary)[:600]
-                             + ' Remember: "X or more"/"at least X" is gte, "more than X" is gt, '
-                               '"X or less"/"no more than X" is lte, "less than X" is lt.')
-            if unknown:
-                notes.append(f"These are not keywords: {unknown}. Use exactly one listed keyword "
-                             "(built-in facts have no 'f.' prefix; event fields start with 'event.').")
-            if undefined and not unknown:
-                hint = window_hints(text)
-                notes.append("You used UNDEFINED. Check the keyword table again: use UNDEFINED only if "
-                             "no keyword's meaning fits exactly."
-                             + (f" Features with the window the text mentions: {hint}." if hint else ""))
-            feedback = " ".join(notes) + " Answer again with the full JSON."
+            except Exception as exc:
+                log.warning("last translation attempt failed: %r", exc)
         if best is None:
             raise CompileFailed(text[:80])
         for leaf_owner in [best[0]["when"]]:
