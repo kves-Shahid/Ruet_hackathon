@@ -48,6 +48,8 @@ jobs:
           python tools/http_replay.py http://localhost:8000 --order grader
           python tools/http_replay.py http://localhost:8000 --order reversed
           python tools/http_replay.py http://localhost:8000 --order duplicates
+      - name: Load test (10 nights x 30-request bursts, gaps, duplicates)
+        run: python tools/load_test.py http://localhost:8000
       - name: MCP inside the image
         run: docker run --rm -i --entrypoint python nightwatch:ci -c "import app.mcp_server; print('mcp import ok')"
       - if: failure()

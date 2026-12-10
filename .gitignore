@@ -6,4 +6,5 @@ audit/
 .env
 *.key
 secrets/
-local_run.log
+local_run*.log
+.mypy_cache/

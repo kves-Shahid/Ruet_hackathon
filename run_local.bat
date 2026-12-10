@@ -36,6 +36,9 @@ for %%o in (grader reversed duplicates) do (
   echo STEP replay %%o >> "%LOG%"
   docker exec nightwatch python tools/http_replay.py http://127.0.0.1:8000 --order %%o >> "%LOG%" 2>&1
 )
+echo Load test (10 nights x 30-request bursts)...
+echo STEP load_test >> "%LOG%"
+docker exec nightwatch python tools/load_test.py http://127.0.0.1:8000 >> "%LOG%" 2>&1
 echo Live Groq evaluation...
 echo STEP groq_eval >> "%LOG%"
 docker exec nightwatch python tools/groq_eval.py >> "%LOG%" 2>&1

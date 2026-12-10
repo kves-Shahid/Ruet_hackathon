@@ -84,6 +84,6 @@ def test_default_is_json_object_and_rate_limit_is_waited_out():
         srv.shutdown()
         Mock.rate_limit_first = False
     assert [c["response_format"]["type"] for c in Mock.calls] == ["json_object", "json_object"]
-    assert Mock.calls[0]["max_completion_tokens"] == 2000
+    assert Mock.calls[0]["max_completion_tokens"] == 3000
     assert 0.2 <= took < 2.0
     assert rule["when"]["all"][0]["op"] == "gte"

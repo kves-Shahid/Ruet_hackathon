@@ -64,3 +64,42 @@ def test_prober_raises_no_false_alarm_on_correct_translations():
         rep = prober.probe(c["text"], rule)
         assert rep.ok and not rep.outcome_fixes, (c["id"], rep.as_dict())
         assert prober.repair(c["text"], rule)[0] == rule, c["id"]
+
+
+def test_keyword_near_misses_resolve_and_undefined_is_confirmed_once():
+    import asyncio
+    import time
+    from app.compiler import Compiler, resolve_keyword
+
+    assert resolve_keyword("f.mins_since_beneficiary_add") == "counterparty.mins_since_beneficiary_add"
+    assert resolve_keyword("counterparty.bank") == "event.counterparty.bank"
+    assert resolve_keyword("risk_score") is None
+    text = ("Hold it as card testing and keep checking the rest when the largest card payment on the "
+            "same card in the 30 minutes before this one, not counting this one, is less than 200.")
+    answers = [{"fact": "UNDEFINED", "op": "lt", "value": 200},
+               {"fact": "f.card_max_30m", "op": "lt", "value": 200}]
+    seen = []
+
+    class Scripted(Compiler):
+        async def compile_rule_raw(self, text, deadline, feedback=None):
+            seen.append(feedback)
+            return {"when": answers[len(seen) - 1], "decision": "HOLD", "reason": "CARD_TESTING",
+                    "freeze": False, "stop": False}
+    c = Scripted()
+    rule = asyncio.run(c.compile_text(text, time.monotonic() + 5))
+    assert rule["when"] == {"fact": "f.card_max_30m", "op": "lt", "value": 200}
+    assert seen[0] is None and "f.card_max_30m" in seen[1]
+
+
+def test_unknown_keyword_left_after_reask_reads_missing():
+    import asyncio
+    import time
+    from app.compiler import Compiler
+    text = "Decline it as an account takeover and keep checking the rest when the risk score is more than 70."
+
+    class Stubborn(Compiler):
+        async def compile_rule_raw(self, text, deadline, feedback=None):
+            return {"when": {"fact": "risk_score", "op": "gt", "value": 70}, "decision": "DECLINE",
+                    "reason": "ACCOUNT_TAKEOVER", "freeze": False, "stop": False}
+    rule = asyncio.run(Stubborn().compile_text(text, time.monotonic() + 5))
+    assert rule["when"]["fact"] == "UNDEFINED"

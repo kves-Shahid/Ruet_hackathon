@@ -20,7 +20,7 @@ import urllib.request
 from typing import Callable
 
 from . import prober
-from .keywords import (ALL_FACTS, DECISIONS, EVENT_FIELDS, FEATURES,
+from .keywords import (ALL_FACTS, BUILTINS, DECISIONS, EVENT_FIELDS, FEATURES,
                        OPERATORS, REASONS, UNDEFINED)
 
 log = logging.getLogger("nightwatch.compiler")
@@ -83,18 +83,40 @@ class Compiler:
                 continue
             if self.verify:
                 fixed, report = prober.repair(text, rule)
+                unknown = unknown_facts(fixed)
+                undefined = UNDEFINED in _all_facts(fixed["when"])
+                if unknown:
+                    report.ok = False
+                    report.failures.append({"problem": f"unknown keywords {unknown}"})
+                elif undefined and attempt == 0:
+                    report.ok = False  # confirm once; a second UNDEFINED is accepted
+                    report.failures.append({"problem": "UNDEFINED used"})
             else:
                 fixed, report = rule, prober.ProbeReport(ok=True)
+                unknown, undefined = [], False
             if best is None or (report.ok and not best[1].ok):
                 best = (fixed, report)
             if report.ok:
                 break
-            feedback = ("Your previous translation failed these boundary checks: "
-                        + json.dumps(report.failures)[:800]
-                        + ' Remember: "X or more"/"at least X" is gte, "more than X" is gt, '
-                          '"X or less"/"no more than X" is lte, "less than X" is lt.')
+            notes = []
+            boundary = [f for f in report.failures if "number" in f]
+            if boundary:
+                notes.append("These boundary checks failed: " + json.dumps(boundary)[:600]
+                             + ' Remember: "X or more"/"at least X" is gte, "more than X" is gt, '
+                               '"X or less"/"no more than X" is lte, "less than X" is lt.')
+            if unknown:
+                notes.append(f"These are not keywords: {unknown}. Use exactly one listed keyword "
+                             "(built-in facts have no 'f.' prefix; event fields start with 'event.').")
+            if undefined and not unknown:
+                hint = window_hints(text)
+                notes.append("You used UNDEFINED. Check the keyword table again: use UNDEFINED only if "
+                             "no keyword's meaning fits exactly."
+                             + (f" Features with the window the text mentions: {hint}." if hint else ""))
+            feedback = " ".join(notes) + " Answer again with the full JSON."
         if best is None:
             raise CompileFailed(text[:80])
+        for leaf_owner in [best[0]["when"]]:
+            _undefine_unknown(leaf_owner)  # names that stay unknown read a missing fact
         if not best[1].ok:
             log.warning("translation kept despite failed checks: %s", json.dumps(best[1].failures)[:300])
         if self.on_compiled:
@@ -169,12 +191,85 @@ def _simplify(c):
     return {"fact": c["fact"], "op": c["op"], "value": c.get("value")}
 
 
+KNOWN_FACTS = set(ALL_FACTS) | {UNDEFINED}
+_EVENT_SET = set(EVENT_FIELDS)
+
+
+def resolve_keyword(name: str) -> str | None:
+    """Map an unambiguous near-miss onto its keyword (e.g. a built-in written with "f.",
+    an event field without "event."); None when there is no single match."""
+    if name in KNOWN_FACTS:
+        return name
+    bare = name[2:] if name.startswith("f.") else name[6:] if name.startswith("event.") else name
+    candidates = {c for c in (f"counterparty.{bare}", f"txn.{bare}", f"account.{bare}", bare,
+                              f"event.{bare}", f"f.{bare}") if c in KNOWN_FACTS}
+    candidates |= {b for b in BUILTINS if b.split(".", 1)[1] == bare}
+    return candidates.pop() if len(candidates) == 1 else None
+
+
+def _resolve_facts(c) -> list[str]:
+    """Rewrite near-miss keywords in place; return the names that stay unknown."""
+    unknown: list[str] = []
+    if isinstance(c, dict):
+        if "fact" in c and isinstance(c["fact"], str):
+            fixed = resolve_keyword(c["fact"])
+            if fixed is None:
+                unknown.append(c["fact"])
+            else:
+                c["fact"] = fixed
+        for k in ("all", "any"):
+            for x in c.get(k, []) if isinstance(c.get(k), list) else []:
+                unknown += _resolve_facts(x)
+        if "not" in c:
+            unknown += _resolve_facts(c["not"])
+    return unknown
+
+
+def unknown_facts(rule: dict) -> list[str]:
+    return [f for f in _all_facts(rule["when"]) if f not in KNOWN_FACTS]
+
+
+def _all_facts(c) -> list[str]:
+    out: list[str] = []
+    if isinstance(c, dict):
+        if "fact" in c:
+            out.append(c["fact"])
+        for k in ("all", "any"):
+            for x in c.get(k, []) if isinstance(c.get(k), list) else []:
+                out += _all_facts(x)
+        if "not" in c:
+            out += _all_facts(c["not"])
+    return out
+
+
+_WINDOW = re.compile(r"(\d+)\s+minutes?\s+before", re.I)
+
+
+def _undefine_unknown(c) -> None:
+    if isinstance(c, dict):
+        if "fact" in c and c["fact"] not in KNOWN_FACTS:
+            c["fact"] = UNDEFINED
+        for k in ("all", "any"):
+            for x in c.get(k, []) if isinstance(c.get(k), list) else []:
+                _undefine_unknown(x)
+        if "not" in c:
+            _undefine_unknown(c["not"])
+
+
+def window_hints(text: str) -> str:
+    """Features whose window matches an "N minutes before" phrase of the text."""
+    wins = {int(m) for m in _WINDOW.findall(text)}
+    names = [n for n, f in sorted(FEATURES.items()) if f.window in wins]
+    return ", ".join(names)
+
+
 def normalize(raw: dict) -> dict:
     """Accept {"when","decision",...} or {"when","then",...}; return the compiled form."""
     if not isinstance(raw, dict) or "when" not in raw:
         raise ValueError("missing 'when'")
     when = _simplify(raw["when"])
     _cond_ok(when)
+    _resolve_facts(when)
     then = raw.get("then") if isinstance(raw.get("then"), dict) else raw
     decision, reason = then.get("decision"), then.get("reason") or "NONE"
     if decision not in DECISIONS:
@@ -293,7 +388,7 @@ class GroqCompiler(Compiler):
         # json_object mode + local validation + the prober is the production path.
         self.use_schema = os.environ.get("GROQ_STRICT_SCHEMA", "0") == "1"
         # Groq counts max_completion_tokens against tokens-per-minute, so keep it tight.
-        self.max_tokens = int(os.environ.get("GROQ_MAX_TOKENS", "2000"))
+        self.max_tokens = int(os.environ.get("GROQ_MAX_TOKENS", "3000"))
 
     def _post(self, body: dict, timeout: float) -> dict:
         req = urllib.request.Request(
