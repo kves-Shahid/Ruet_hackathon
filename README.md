@@ -33,7 +33,7 @@ MCP server (stdio, private) ─► probe_rule · replay_night · get_audit
 | Deterministic translation checks and repair | `app/prober.py` |
 | Off-path audit + Qwen proposals | `app/audit.py` |
 
-Design notes and every constraint: `docs/PLAN.md`. Spec-to-test map and open
+Design notes and every constraint: `docs/PLAN.md`. Deployment: `docs/DEPLOY.md`. Spec-to-test map and open
 assumptions: `docs/contract.md`.
 
 ## Run locally

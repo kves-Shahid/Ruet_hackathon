@@ -18,7 +18,7 @@ import urllib.request
 from typing import Callable
 
 from . import prober
-from .keywords import (ALL_FACTS, BUILTINS, DECISIONS, EVENT_FIELDS, FEATURES,
+from .keywords import (ALL_FACTS, DECISIONS, EVENT_FIELDS, FEATURES,
                        OPERATORS, REASONS, UNDEFINED)
 
 log = logging.getLogger("nightwatch.compiler")

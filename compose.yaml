@@ -1,0 +1,50 @@
+# Night Watch production stack. Only the proxy publishes ports.
+# IMAGE is a pinned reference, e.g. ghcr.io/kves-shahid/ruet_hackathon@sha256:...
+# (default builds locally from this directory).
+name: nightwatch
+
+services:
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+
+  api:
+    image: ${IMAGE:-nightwatch:local}
+    build: .
+    restart: unless-stopped
+    env_file: [./secrets/groq.env]          # GROQ_API_KEY=...  (outside git)
+    environment:
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL-http://ollama:11434}
+      QWEN_MODEL: qwen3:0.6b
+    volumes: [audit:/data/audit]
+    expose: ["8000"]
+
+  ollama:
+    image: ollama/ollama
+    restart: unless-stopped
+    volumes: [ollama:/root/.ollama]
+    deploy:
+      resources:
+        limits: {cpus: "1.5", memory: 3g}  # keeps Qwen from starving the API
+
+  mcp:
+    image: ${IMAGE:-nightwatch:local}
+    profiles: [tools]
+    command: ["python", "-m", "app.mcp_server"]
+    stdin_open: true
+    env_file: [./secrets/groq.env]
+    volumes: [audit:/data/audit:ro]
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+  audit: {}
+  ollama: {}

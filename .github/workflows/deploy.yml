@@ -1,0 +1,38 @@
+name: deploy
+
+# Manual only. Refuses to run after the contest lock: changing the deployment
+# after the deadline scores zero (Rulebook, Evaluation).
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Pinned image, e.g. ghcr.io/kves-shahid/ruet_hackathon@sha256:..."
+        required: true
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Contest lock guard (10 Dec 2026 22:00 +06:00)
+        run: |
+          now=$(date -u +%s); lock=$(date -u -d "2026-12-10T16:00:00Z" +%s)
+          if [ "$now" -ge "$lock" ]; then echo "Deploys are frozen after submission lock."; exit 1; fi
+      - name: Deploy over SSH (pinned host key)
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          HOST: ${{ secrets.VPS_HOST }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/id && chmod 600 ~/.ssh/id
+          echo "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/id deploy@"$HOST" "cd /opt/nightwatch && git pull --ff-only && \
+            sed -i '/^IMAGE=/d' .env && echo IMAGE=$IMAGE >> .env && \
+            docker compose pull api && docker compose up -d && \
+            sleep 5 && curl -fs https://\$(grep ^DOMAIN= .env | cut -d= -f2)/health"

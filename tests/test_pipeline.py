@@ -1,7 +1,6 @@
 """Ledger, ordering, idempotency and validation scenarios beyond Night 0."""
 import asyncio
 import copy
-import json
 
 from tests.helpers import make_app, post
 
