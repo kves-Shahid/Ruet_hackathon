@@ -19,6 +19,7 @@ BUGGY = {"when": {"all": [{"fact": "f.failed_logins_45m", "op": "gt", "value": 2
 class Mock(BaseHTTPRequestHandler):
     calls: list = []
     rate_limit_first = False
+    empty_unless_low = False
 
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -27,6 +28,12 @@ class Mock(BaseHTTPRequestHandler):
             self.send_response(429)
             self.end_headers()
             self.wfile.write(b'{"error":{"message":"Rate limit reached ... Please try again in 200ms."}}')
+            return
+        if Mock.empty_unless_low and body.get("reasoning_effort") != "low":
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(b'{"error":{"message":"Failed to validate JSON.","code":"json_validate_failed",'
+                             b'"failed_generation":""}}')
             return
         if body["response_format"]["type"] == "json_schema":
             self.send_response(400)
@@ -86,4 +93,18 @@ def test_default_is_json_object_and_rate_limit_is_waited_out():
     assert [c["response_format"]["type"] for c in Mock.calls] == ["json_object", "json_object"]
     assert Mock.calls[0]["max_completion_tokens"] == 3000
     assert 0.2 <= took < 2.0
+    assert rule["when"]["all"][0]["op"] == "gte"
+
+
+def test_empty_generation_retries_with_low_reasoning():
+    Mock.rate_limit_first, Mock.empty_unless_low = False, True
+    srv = _serve()
+    try:
+        comp = GroqCompiler("test-key", model="openai/gpt-oss-20b")
+        comp.URL = f"http://127.0.0.1:{srv.server_port}/openai/v1/chat/completions"
+        rule = asyncio.run(comp.compile_text(R03, time.monotonic() + 6))
+    finally:
+        srv.shutdown()
+        Mock.empty_unless_low = False
+    assert [c["reasoning_effort"] for c in Mock.calls][:2] == ["medium", "low"]
     assert rule["when"]["all"][0]["op"] == "gte"

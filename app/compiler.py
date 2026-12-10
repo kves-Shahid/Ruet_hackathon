@@ -413,6 +413,7 @@ class GroqCompiler(Compiler):
         else:
             body["response_format"] = {"type": "json_object"}
         loop = asyncio.get_running_loop()
+        lowered = False
         while True:
             timeout = max(0.5, deadline - time.monotonic() - 0.2)
             try:
@@ -427,6 +428,15 @@ class GroqCompiler(Compiler):
                         await asyncio.sleep(wait)
                         continue
                 low = detail.lower()
+                if (exc.code == 400 and "json_validate" in low and not self.use_schema and not lowered
+                        and body.get("reasoning_effort") not in (None, "low")
+                        and time.monotonic() + 1.5 < deadline):
+                    # Observed live: long deliberation ends with an empty generation.
+                    # Retry at once with short reasoning, which answers in about a second.
+                    log.warning("empty/invalid generation; retrying with reasoning_effort=low")
+                    body = dict(body, reasoning_effort="low")
+                    lowered = True
+                    continue
                 if self.use_schema and exc.code == 400 and any(
                         k in low for k in ("schema", "json_validate", "response_format")):
                     # Strict mode rejected (schema support or json_validate_failed): the
