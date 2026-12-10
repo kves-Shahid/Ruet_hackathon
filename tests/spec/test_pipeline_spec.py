@@ -172,7 +172,6 @@ def test_invalid_transfer_rejected_and_seq_not_consumed(code, mut):
 
 
 def _other_type_invalid():
-    c = customer("C-1")
     lg = login(S, 2, T(23, 0), False)
     cases = []
     e = copy.deepcopy(lg); e["success"] = "false"; cases.append(("INVALID_FIELD", e))
