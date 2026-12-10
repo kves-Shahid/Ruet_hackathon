@@ -67,7 +67,15 @@ class Auditor:
         while True:
             h, text, compiled = await self.queue.get()
             try:
-                cases = await asyncio.to_thread(self._ask_qwen, text)
+                cases = None
+                for attempt in range(4):  # the model may still be downloading at startup
+                    try:
+                        cases = await asyncio.to_thread(self._ask_qwen, text)
+                        break
+                    except Exception:
+                        if attempt == 3:
+                            raise
+                        await asyncio.sleep(30)
                 self._write("qwen.jsonl", {"hash": h, "status": "pending_review", "text": text,
                                            "compiled": compiled, "candidates": cases})
             except Exception as exc:

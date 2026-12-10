@@ -107,7 +107,47 @@ class Compiler:
         raw = await asyncio.wait_for(self.compile_rule_raw(text, deadline, feedback), remaining)
         return normalize(raw)
 
+    fallback_first = os.environ.get("NW_FALLBACK_FIRST", "0") == "1"
+
+    def _fallback(self, text: str) -> tuple[dict, prober.ProbeReport] | None:
+        """Deterministic parser for standard desk phrasings; None if it doesn't recognise the text."""
+        if not self.verify:
+            return None
+        try:
+            from .fallback import translate
+            rule = normalize(translate(text))
+        except Exception:
+            return None
+        fixed, report, problems = self._check(text, rule, confirm_undefined=False)
+        return (fixed, report) if report.ok and not problems.get("unknown") else None
+
     async def _compile_verified(self, text: str, deadline: float) -> tuple[dict, bool]:
+        if self.fallback_first:
+            fb = self._fallback(text)
+            if fb is not None:
+                return self._finish(text, fb)
+        best = await self._compile_llm(text, deadline)
+        if best is None or not best[1].ok:
+            fb = self._fallback(text)
+            if fb is not None:
+                log.warning("using deterministic fallback translation")
+                best = fb
+        if best is None:
+            raise CompileFailed(text[:80])
+        return self._finish(text, best)
+
+    def _finish(self, text: str, best: tuple[dict, prober.ProbeReport]) -> tuple[dict, bool]:
+        _undefine_unknown(best[0]["when"])  # names that stay unknown read a missing fact
+        if not best[1].ok:
+            log.warning("translation kept despite failed checks: %s", json.dumps(best[1].failures)[:300])
+        if self.on_compiled:
+            try:
+                self.on_compiled(text, best[0], best[1].as_dict())
+            except Exception:  # auditing must never break compilation
+                log.exception("audit hook failed")
+        return best[0], best[1].ok
+
+    async def _compile_llm(self, text: str, deadline: float) -> tuple[dict, prober.ProbeReport] | None:
         """Round 1: N translations in parallel; the first that passes every check wins.
         Agreeing UNDEFINED answers confirm each other. Round 2 (if time remains): one
         re-ask carrying the exact failing checks of the best candidate."""
@@ -157,18 +197,7 @@ class Compiler:
                 best = (fixed, report)
             except Exception as exc:
                 log.warning("last translation attempt failed: %r", exc)
-        if best is None:
-            raise CompileFailed(text[:80])
-        for leaf_owner in [best[0]["when"]]:
-            _undefine_unknown(leaf_owner)  # names that stay unknown read a missing fact
-        if not best[1].ok:
-            log.warning("translation kept despite failed checks: %s", json.dumps(best[1].failures)[:300])
-        if self.on_compiled:
-            try:
-                self.on_compiled(text, best[0], best[1].as_dict())
-            except Exception:  # auditing must never break compilation
-                log.exception("audit hook failed")
-        return best[0], best[1].ok
+        return best
 
     async def compile_ruleset(self, ruleset: dict, deadline: float) -> list[dict]:
         enabled = [r for r in ruleset["rules"] if r.get("enabled")]
@@ -443,6 +472,8 @@ class GroqCompiler(Compiler):
             return json.loads(resp.read())
 
     async def compile_rule_raw(self, text, deadline, feedback=None):
+        if not self.api_key:
+            raise RuntimeError("no GROQ_API_KEY")  # the deterministic fallback takes over
         messages = [{"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": f"Text: {json.dumps(text, ensure_ascii=False)}"}]
         if feedback:
@@ -517,7 +548,7 @@ def from_env(on_compiled=None) -> Compiler:
         with open(recorded_path, encoding="utf-8") as fh:
             return StaticCompiler(json.load(fh), on_compiled=on_compiled)
     if not key:
-        log.warning("GROQ_API_KEY is not set: rulesets without recorded translations will fail to compile")
+        log.warning("GROQ_API_KEY is not set: rules are translated by the deterministic fallback only")
     comp = GroqCompiler(key, on_compiled=on_compiled)
     if recorded_path and os.path.exists(recorded_path):
         with open(recorded_path, encoding="utf-8") as fh:

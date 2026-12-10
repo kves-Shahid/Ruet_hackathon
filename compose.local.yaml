@@ -1,0 +1,46 @@
+# Local stack (Docker Desktop): every part containerized, no domain/HTTPS needed.
+#   docker compose -f compose.local.yaml up -d --build
+# api -> http://localhost:8000 ; ollama + one-shot model pull for the Qwen auditor.
+name: nightwatch-local
+
+services:
+  api:
+    build: .
+    image: nightwatch:local
+    restart: unless-stopped
+    ports: ["8000:8000"]
+    env_file:
+      - {path: ./secrets/groq.env, required: false}   # GROQ_API_KEY=... (git-ignored)
+    environment:
+      OLLAMA_BASE_URL: http://ollama:11434
+      QWEN_MODEL: qwen3:0.6b
+    volumes: [audit:/data/audit]
+    depends_on: [ollama]
+
+  ollama:
+    image: ollama/ollama
+    restart: unless-stopped
+    volumes: [ollama:/root/.ollama]
+    deploy:
+      resources:
+        limits: {cpus: "2", memory: 3g}
+
+  ollama-init:                    # pulls the model once, then exits
+    image: ollama/ollama
+    depends_on: [ollama]
+    environment: {OLLAMA_HOST: "http://ollama:11434"}
+    entrypoint: ["/bin/sh", "-c", "sleep 4 && ollama pull qwen3:0.6b"]
+    restart: "no"
+
+  mcp:
+    image: nightwatch:local
+    profiles: [tools]
+    command: ["python", "-m", "app.mcp_server"]
+    stdin_open: true
+    env_file:
+      - {path: ./secrets/groq.env, required: false}
+    volumes: [audit:/data/audit:ro]
+
+volumes:
+  audit: {}
+  ollama: {}

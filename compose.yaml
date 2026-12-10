@@ -37,6 +37,13 @@ services:
       resources:
         limits: {cpus: "1.5", memory: 3g}  # keeps Qwen from starving the API
 
+  ollama-init:                    # pulls the Qwen model once, then exits
+    image: ollama/ollama
+    depends_on: [ollama]
+    environment: {OLLAMA_HOST: "http://ollama:11434"}
+    entrypoint: ["/bin/sh", "-c", "sleep 4 && ollama pull qwen3:0.6b"]
+    restart: "no"
+
   mcp:
     image: ${IMAGE:-nightwatch:local}
     profiles: [tools]
