@@ -2,7 +2,7 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 \
-    AUDIT_DIR=/data/audit NW_RECORDED_RULES=/app/fixtures/recorded_rules.json
+    AUDIT_DIR=/data/audit
 
 WORKDIR /app
 COPY requirements.txt .

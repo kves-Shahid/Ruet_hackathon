@@ -115,9 +115,12 @@ class Compiler:
 
     fallback_first = os.environ.get("NW_FALLBACK_FIRST", "0") == "1"
 
+    use_fallback = os.environ.get("NW_FALLBACK", "1") == "1"
+
     def _fallback(self, text: str) -> tuple[dict, prober.ProbeReport] | None:
-        """Deterministic parser for standard desk phrasings; None if it doesn't recognise the text."""
-        if not self.verify:
+        """Deterministic parser for standard desk phrasings; None if it doesn't recognise the text.
+        Last resort only: used when no LLM answer passes the checks (NW_FALLBACK=0 disables it)."""
+        if not self.verify or not self.use_fallback:
             return None
         try:
             from .fallback import translate

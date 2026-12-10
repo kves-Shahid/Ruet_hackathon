@@ -54,7 +54,9 @@ Measured facts are marked **(measured)**. Options marked ★ are the current set
 
 | Constraint | Solution | Options |
 | --- | --- | --- |
-| LLMs can all fail (outage, quota, timeout) | `app/fallback.py` parses standard desk phrasings; used only when no LLM answer passes; never guesses **(measured: 1000/1000 edge cases with no LLM)** | ★ last resort · `NW_FALLBACK_FIRST=1` (instant, saves tokens, only for recognised phrasings) |
+| LLMs can all fail (outage, quota, timeout) | `app/fallback.py` parses standard desk phrasings; used only when no LLM answer passes; never guesses **(measured: 1000/1000 edge cases with no LLM)** | ★ last resort · `NW_FALLBACK=0` (LLMs only) · `NW_FALLBACK_FIRST=1` (instant, saves tokens) |
+
+| No test answers in the application | The live image preloads nothing: recorded Night 0 translations are used only by tests/CI (`NW_RECORDED_RULES` set explicitly there); the parser holds conventions, not case data | — |
 
 ## 7. Docker and deployment
 

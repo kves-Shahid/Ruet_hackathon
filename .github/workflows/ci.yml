@@ -41,9 +41,9 @@ jobs:
         run: |
           mkdir -p secrets && touch secrets/groq.env
           DOMAIN=example.com docker compose config -q
-      - name: Start container (recorded translations, no key)
+      - name: Start container (CI has no key, so test-only recorded translations)
         run: |
-          docker run -d --name nw -p 8000:8000 nightwatch:ci
+          docker run -d --name nw -p 8000:8000 -e NW_RECORDED_RULES=/app/fixtures/recorded_rules.json nightwatch:ci  # test-only translations
           for i in $(seq 1 30); do curl -fs localhost:8000/health && break; sleep 1; done
       - name: Replay Night 0 over HTTP in three delivery orders
         run: |
