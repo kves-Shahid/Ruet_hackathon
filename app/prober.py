@@ -260,6 +260,8 @@ def repair(text: str, compiled: dict) -> tuple[dict, ProbeReport]:
     for op, n in boundaries(text):
         ops_by_n.setdefault(n, set()).add(op)
     for failure in rep.failures:
+        if "number" not in failure:  # negation / typed-value problems are re-asked, not auto-repaired
+            continue
         n = failure["number"]
         if failure.get("problem", "").startswith("no comparison") or len(ops_by_n.get(n, ())) != 1:
             continue

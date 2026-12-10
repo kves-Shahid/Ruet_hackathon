@@ -200,7 +200,11 @@ class Compiler:
                     log.warning("translation failed: %r", exc)
                     continue
                 source = rule.pop("_source", "groq")
-                fixed, report, problems = self._check(text, rule, confirm_undefined=True)
+                try:
+                    fixed, report, problems = self._check(text, rule, confirm_undefined=True)
+                except Exception:  # a checking bug must never discard an LLM answer
+                    log.exception("check failed; keeping the translation unverified")
+                    fixed, report, problems = rule, prober.ProbeReport(ok=False), {}
                 fixed["_source"] = source
                 if report.ok and source != "groq-fast":
                     best = (fixed, report)

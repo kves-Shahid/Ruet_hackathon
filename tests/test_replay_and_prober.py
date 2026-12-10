@@ -147,3 +147,19 @@ def test_simplified_double_negation_is_rejected():
     faithful = {"when": {"not": {"fact": "event.memo", "op": "neq", "value": "Cash"}}, "then": then, "stop": True}
     assert not prober.probe(t, simplified).ok
     assert prober.probe(t, faithful).ok
+
+
+def test_negated_in_is_reasked_not_crashed():
+    import asyncio
+    import time
+    from app.compiler import Compiler
+    t = 'If the payment memo is none of these: "Cash", then decline it as an account takeover, and don\'t check any further rules.'
+    answers = iter([{"not": {"fact": "event.memo", "op": "in", "value": ["Cash"]}}] * 2
+                   + [{"fact": "event.memo", "op": "not_in", "value": ["Cash"]}] * 4)
+
+    class S(Compiler):
+        async def compile_rule_raw(self, text, deadline, feedback=None):
+            return {"when": next(answers), "decision": "DECLINE", "reason": "ACCOUNT_TAKEOVER",
+                    "freeze": False, "stop": True}
+    rule = asyncio.run(S().compile_text(t, time.monotonic() + 5))
+    assert rule["when"] == {"fact": "event.memo", "op": "not_in", "value": ["Cash"]}
