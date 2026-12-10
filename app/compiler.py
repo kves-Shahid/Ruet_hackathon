@@ -128,7 +128,7 @@ class Compiler:
 
     # Off by default: rule decisions come from the LLMs (Groq, local Qwen). NW_FALLBACK=1
     # enables the deterministic parser as a last resort when no LLM answer passes.
-    use_fallback = os.environ.get("NW_FALLBACK", "0") == "1"
+    use_fallback = os.environ.get("NW_FALLBACK", "1") == "1"
 
     def _fallback(self, text: str) -> tuple[dict, prober.ProbeReport] | None:
         """Deterministic parser for standard desk phrasings; None if it doesn't recognise the text.
@@ -139,7 +139,12 @@ class Compiler:
             from .fallback import translate
             rule = normalize(translate(text))
         except Exception:
-            return None
+            try:  # general grammar compiler (connective recursive descent + keyword linking)
+                from .grammar import compile_rule as _g
+                g = _g({"id": "x", "text": text})
+                rule = normalize({"when": g["when"], "then": g["then"], "stop": g["stop"]})
+            except Exception:
+                return None
         fixed, report, problems = self._check(text, rule, confirm_undefined=False)
         fixed["_source"] = "deterministic"
         return (fixed, report) if report.ok and not problems.get("unknown") else None
