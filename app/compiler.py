@@ -316,7 +316,7 @@ def from_env(on_compiled=None) -> Compiler:
         with open(recorded_path, encoding="utf-8") as fh:
             return StaticCompiler(json.load(fh), on_compiled=on_compiled)
     if not key:
-        log.error("GROQ_API_KEY is not set: every ruleset will fail to compile")
+        log.warning("GROQ_API_KEY is not set: rulesets without recorded translations will fail to compile")
     comp = GroqCompiler(key, on_compiled=on_compiled)
     if recorded_path and os.path.exists(recorded_path):
         with open(recorded_path, encoding="utf-8") as fh:
