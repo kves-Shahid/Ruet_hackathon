@@ -34,7 +34,7 @@ MCP server (stdio, private) ─► probe_rule · replay_night · get_audit
 | Off-path audit + Qwen proposals | `app/audit.py` |
 
 Design notes and every constraint: `docs/PLAN.md`. Deployment: `docs/DEPLOY.md`.
-Video script: `docs/DEMO.md`. Load test: `tools/load_test.py`. Spec-to-test map and open
+Video script: `docs/DEMO.md`. Load test: `tools/load_test.py`. Constraints and options per phase: `docs/CONSTRAINTS.md`. Spec-to-test map and open
 assumptions: `docs/contract.md`.
 
 ## Run locally
