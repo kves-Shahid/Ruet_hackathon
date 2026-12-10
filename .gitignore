@@ -8,3 +8,5 @@ audit/
 secrets/
 local_run*.log
 .mypy_cache/
+local_run*.json
+local_run*.jsonl
