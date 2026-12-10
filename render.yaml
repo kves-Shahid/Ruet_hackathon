@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: night-watch
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    branch: main
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false          # paste your key in the Render dashboard
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: NW_FALLBACK
+        value: "1"           # grammar fallback if Groq is down / rate-limited
