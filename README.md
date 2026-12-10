@@ -70,7 +70,9 @@ Run exactly **one** worker: all session state lives in one process.
 | Night 0 with **live** Groq compilation (no recorded rules) — local Docker | PASS |
 | Live translation eval, 14 desk-style rules (`tools/groq_eval.py`) | **14/14** (runs 1–4 found the issues fixed in the compiler: strict-schema rejection, rate limits, keyword near-misses, false UNDEFINED, empty generations) |
 | Rule compile latency (gpt-oss-20b, medium reasoning, 2 parallel translations) | 0.6–1.5 s typical, worst 4.5 s, budget 6 s |
-| Test suite | 841 passing (803 written independently from the PDFs) |
+| **1000-case edge suite over HTTP, Groq deciding every rule** (`run_llm_edge.bat`) | **1000/1000** in 68 s; 148/148 translations by Groq, 0 by the parser (first run 996/1000: a simplified double negation, now rejected by the prober) |
+| Same suite, engine only (test-only reference translations) | 1000/1000, also in CI on every push |
+| Test suite | 843 passing (803 written independently from the PDFs) |
 | CI (GitHub Actions) | lint, tests, MCP smoke, Docker build, HTTP replay and load test against the container |
 
 ## Tests
