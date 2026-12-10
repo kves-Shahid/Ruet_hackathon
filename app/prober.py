@@ -74,6 +74,12 @@ def parse_outcome(text: str) -> dict:
     return out
 
 
+# Boundary-looking phrases that are not thresholds: the "60+" age band, and the
+# fixed filters built into two features (said when the desk names the feature).
+_AGE_BAND = re.compile(r"\baged?\s+(?:of\s+)?$", re.I)
+FEATURE_FILTERS = {"f.small_card_10m": ("lte", 100), "f.dev_big_60m": ("gte", 10000)}
+
+
 def boundaries(text: str) -> list[tuple[str, int]]:
     """(operator, number) for each boundary phrase, in the order they occur."""
     t = strip_quotes(text)
@@ -82,6 +88,8 @@ def boundaries(text: str) -> list[tuple[str, int]]:
     for rx, op in _BOUNDARY:
         for m in rx.finditer(t):
             span = m.span()
+            if op == "gte" and m.group(1) == "60" and _AGE_BAND.search(t[max(0, span[0] - 12):span[0]]):
+                continue
             if any(not (span[1] <= a or span[0] >= b) for a, b in taken):
                 continue
             taken.append(span)
@@ -122,10 +130,14 @@ def _probe(op: str, n: int) -> dict[int, bool]:
 def probe(text: str, compiled: dict) -> ProbeReport:
     """Check a compiled rule {"when","then","stop"} against its English text."""
     rep = ProbeReport(ok=True)
-    numeric = [lf for lf in _leaves(compiled.get("when"))
+    leaves = _leaves(compiled.get("when"))
+    numeric = [lf for lf in leaves
                if lf.get("op") in ("gt", "gte", "lt", "lte")
                and isinstance(lf.get("value"), int) and not isinstance(lf.get("value"), bool)]
+    built_in = {FEATURE_FILTERS[lf["fact"]] for lf in leaves if lf.get("fact") in FEATURE_FILTERS}
     for want_op, n in boundaries(text):
+        if (want_op, n) in built_in:
+            continue
         cands = [lf for lf in numeric if lf["value"] == n]
         expect = _probe(want_op, n)
         if not cands:
@@ -143,7 +155,7 @@ def probe(text: str, compiled: dict) -> ProbeReport:
             entry.update(problem=f"compiled as {got['fact']} {got['op']} {n}",
                          got={str(k): v for k, v in _probe(got["op"], n).items()})
             rep.failures.append(entry)
-    phrase_numbers = {n for _, n in boundaries(text)}
+    phrase_numbers = {n for _, n in boundaries(text)} | {n for _, n in built_in}
     for lf in numeric:
         if lf["value"] not in phrase_numbers:
             rep.unchecked.append(f"{lf['fact']} {lf['op']} {lf['value']}")

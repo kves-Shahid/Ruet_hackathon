@@ -52,3 +52,15 @@ def test_ambiguous_number_is_not_auto_repaired():
     fixed, rep = prober.repair(t, rule)
     assert fixed["when"]["all"][0]["op"] == "gt"   # left for the model re-ask, not guessed
     assert not rep.ok
+
+
+def test_prober_raises_no_false_alarm_on_correct_translations():
+    import json
+    with open("fixtures/eval_rules.json", encoding="utf-8") as fh:
+        cases = json.load(fh)
+    from app.compiler import normalize
+    for c in cases:
+        rule = normalize(c["expected"])
+        rep = prober.probe(c["text"], rule)
+        assert rep.ok and not rep.outcome_fixes, (c["id"], rep.as_dict())
+        assert prober.repair(c["text"], rule)[0] == rule, c["id"]

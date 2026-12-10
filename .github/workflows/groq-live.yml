@@ -1,0 +1,28 @@
+name: groq-live
+
+# Live translation accuracy + Night 0 with real Groq compilation.
+# Needs the repository secret GROQ_API_KEY; skips cleanly without it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["app/compiler.py", "app/prober.py", "fixtures/eval_rules.json", "tools/groq_eval.py",
+             ".github/workflows/groq-live.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Live compile evaluation
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: python tools/groq_eval.py
