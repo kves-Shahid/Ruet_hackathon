@@ -39,7 +39,7 @@ AMOUNT_OPS = [(r"the amount is at least " + N + r" Taka", "gte"),
 
 def _split_top(s: str, sep: str) -> list[str] | None:
     """Split on a separator word outside quotes, at the top level only."""
-    parts, depth, cur, i, inq = [], 0, "", 0, False
+    parts, cur, i, inq = [], "", 0, False
     while i < len(s):
         ch = s[i]
         if ch == '"':
