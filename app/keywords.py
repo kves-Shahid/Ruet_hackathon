@@ -143,6 +143,16 @@ REASONS = (
 )
 
 
+import re as _re
+_FEATURE_SHAPE = _re.compile(r"^f\.[a-z][a-z0-9_]*$")
+
+
+def is_feature_shaped(name: str) -> bool:
+    """f.<name> that is not in the table (e.g. a window the table does not define).
+    It reads as missing and is echoed as null in facts."""
+    return isinstance(name, str) and bool(_FEATURE_SHAPE.match(name)) and name not in FEATURES
+
+
 def is_graded_fact(name: str) -> bool:
     """Facts echoed in responses: built-ins and features (never event.* fields)."""
     return name in FEATURES or name in BUILTINS

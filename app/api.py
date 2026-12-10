@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .audit import Auditor
 from .compiler import Compiler, from_env
 from .sessions import Manager
+from . import ui
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("nightwatch.api")
@@ -45,6 +46,8 @@ def create_app(compiler: Compiler | None = None) -> FastAPI:
     async def unexpected(request: Request, exc: Exception):
         log.exception("unhandled error")
         return JSONResponse({"error": "INTERNAL"}, status_code=500)
+
+    ui.register(app, manager, compiler)
 
     @app.api_route("/health", methods=["GET", "HEAD"])
     async def health():

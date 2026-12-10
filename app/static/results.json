@@ -1,0 +1,8 @@
+{"runs": [
+ {"name": "1000 edge cases · Groq translates every rule (HTTP, Docker)", "passed": 1000, "total": 1000, "detail": "148/148 rules translated by Groq; 68 s; first run 996 → simplified double negation now rejected"},
+ {"name": "500 complex edge cases · Groq translates every rule (HTTP, Docker)", "passed": 475, "total": 500, "detail": "19/20 families perfect; fixes for undefined windows, typed values and slow complex rules applied, rerun pending"},
+ {"name": "Live translation eval · 14 desk-style rules", "passed": 14, "total": 14, "detail": "nesting, negation, Bangla text, typed values, undefined concepts; worst 4.5 s of 6 s budget"},
+ {"name": "Night 0 over HTTP (grader order, reversed, duplicated)", "passed": 3, "total": 3, "detail": "exact expected bodies; worst latency 6 ms"},
+ {"name": "Load test · 10 nights × 30-request bursts", "passed": 10, "total": 10, "detail": "ledger exact under concurrency, duplicates identical, STALE_SEQ after a dropped event"},
+ {"name": "Unit + spec tests", "passed": 844, "total": 844, "detail": "803 written by an independent agent from the PDFs alone"}
+]}

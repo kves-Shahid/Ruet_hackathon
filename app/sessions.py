@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from . import engine
 from .compiler import CompileFailed, Compiler
 from .features import compute_feature, getpath
-from .keywords import FEATURES, IN_TYPES, OUT_TYPES, is_graded_fact
+from .keywords import FEATURES, IN_TYPES, OUT_TYPES, is_feature_shaped, is_graded_fact
 from .timeutil import dhaka, dhaka_hour_key, epoch, parse_date
 from .validation import Invalid, validate
 
@@ -263,7 +263,7 @@ class Manager:
         facts: dict[str, object] = {}
         for r in engine.ordered(rules):
             for name in engine.facts_read(r.get("when")):
-                if is_graded_fact(name) and name not in facts:
+                if (is_graded_fact(name) or is_feature_shaped(name)) and name not in facts:
                     v = get(name)
                     facts[name] = None if v is engine.MISSING else v
 

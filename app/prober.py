@@ -159,7 +159,7 @@ def probe(text: str, compiled: dict) -> ProbeReport:
     for lf in numeric:
         if lf["value"] not in phrase_numbers:
             rep.unchecked.append(f"{lf['fact']} {lf['op']} {lf['value']}")
-    neg = negation_failures(text, compiled)
+    neg = negation_failures(text, compiled) + typed_value_failures(text, compiled)
     if neg:
         rep.ok = False
         rep.failures.extend(neg)
@@ -205,6 +205,41 @@ def negation_failures(text: str, compiled: dict) -> list[dict]:
     if got_neq != want_neq:
         out.append({"problem": f"negation: the text says 'is not equal to' {want_neq} time(s) but the rule has "
                                f"{got_neq} 'neq' leaf(s); never rewrite neq or simplify double negations"})
+    return out
+
+
+_TYPED_NUM = re.compile(r"\bthe number (-?\d+)\b", re.I)
+_TYPED_STR = re.compile(r'\bthe string "([^"]*)"', re.I)
+
+
+def _values(cond) -> list:
+    out = []
+    if isinstance(cond, dict):
+        if "fact" in cond:
+            v = cond.get("value")
+            out.extend(v if isinstance(v, list) else [v])
+        for k in ("all", "any"):
+            for c in cond.get(k, []) if isinstance(cond.get(k), list) else []:
+                out += _values(c)
+        if "not" in cond:
+            out += _values(cond["not"])
+    return out
+
+
+def typed_value_failures(text: str, compiled: dict) -> list[dict]:
+    """ "the number 1" must appear as the integer 1 (never true); "the string "7000"" as a
+    string (Rule Language §1.7, Types)."""
+    vals = _values(compiled.get("when"))
+    out = []
+    for m in _TYPED_NUM.finditer(text):
+        n = int(m.group(1))
+        if not any(isinstance(v, int) and not isinstance(v, bool) and v == n for v in vals):
+            out.append({"problem": f"typed value: the text says 'the number {n}', so the value must be the "
+                                   f"integer {n} (not a boolean or string)"})
+    for m in _TYPED_STR.finditer(text):
+        if not any(isinstance(v, str) and v == m.group(1) for v in vals):
+            out.append({"problem": f"typed value: the text says 'the string \"{m.group(1)}\"', so the value "
+                                   f"must be that string"})
     return out
 
 

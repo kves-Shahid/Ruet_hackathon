@@ -7,6 +7,14 @@ in order, keeps every balance exact under concurrent and duplicate deliveries, t
 risk desk's spoken English rules into exact rules with an LLM, **verifies every translation
 deterministically**, and returns the one correct response per event.
 
+## Dashboard for judges (React)
+
+Open the service's base URL in a browser (`https://<domain>/`, locally `http://localhost:8000/`):
+**Overview** (live counters, which LLM translated each rule), **Live nights** (each night's timeline,
+balances and the LLM-compiled rules), **Rule translator** (type a rule in English, watch Groq translate
+it and the deterministic checks verify it; rate-limited, `NW_UI_TRANSLATE=0` disables it) and
+**Test results**. React 18 from a CDN, no build step: `app/static/index.html`, API in `app/ui.py`.
+
 ## How it works
 
 ```

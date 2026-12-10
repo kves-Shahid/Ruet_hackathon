@@ -20,7 +20,7 @@ import urllib.request
 from typing import Callable
 
 from . import prober
-from .keywords import (ALL_FACTS, BUILTINS, DECISIONS, EVENT_FIELDS, FEATURES,
+from .keywords import (ALL_FACTS, BUILTINS, DECISIONS, is_feature_shaped, EVENT_FIELDS, FEATURES,
                        OPERATORS, REASONS, UNDEFINED)
 
 log = logging.getLogger("nightwatch.compiler")
@@ -48,6 +48,8 @@ class Compiler:
         self.inflight: dict[str, asyncio.Task] = {}
         self.on_compiled = on_compiled
         self.sources: dict[str, int] = {}   # which model produced each installed translation
+        self.source_of: dict[str, str] = {}
+        self.report_of: dict[str, dict] = {}
 
     async def compile_rule_raw(self, text: str, deadline: float, feedback: str | None = None) -> dict:
         raise NotImplementedError
@@ -80,7 +82,7 @@ class Compiler:
             return rule, prober.ProbeReport(ok=True), {}
         fixed, report = prober.repair(text, rule)
         unknown = unknown_facts(fixed)
-        undefined = UNDEFINED in _all_facts(fixed["when"])
+        undefined = UNDEFINED in _all_facts(fixed["when"])  # feature-shaped undefined names need no re-ask
         if unknown:
             report.ok = False
             report.failures.append({"problem": f"unknown keywords {unknown}"})
@@ -114,6 +116,8 @@ class Compiler:
         remaining = deadline - time.monotonic()
         if source == "qwen":
             raw = await asyncio.wait_for(qwen_translate(self, text, deadline), remaining)  # type: ignore[arg-type]
+        elif source == "groq-fast":
+            raw = await asyncio.wait_for(self.compile_rule_raw(text, deadline, feedback, effort="low"), remaining)
         else:
             raw = await asyncio.wait_for(self.compile_rule_raw(text, deadline, feedback), remaining)
         rule = normalize(raw)
@@ -156,8 +160,12 @@ class Compiler:
         return self._finish(text, best)
 
     def _finish(self, text: str, best: tuple[dict, prober.ProbeReport]) -> tuple[dict, bool]:
-        source = best[0].pop("_source", "recorded" if not self.verify else "groq")
+        source = best[0].pop("_source", "groq")
+        if not self.verify:
+            source = "recorded"  # test-only translations, never an LLM
         self.sources[source] = self.sources.get(source, 0) + 1
+        self.source_of[text] = source
+        self.report_of[text] = best[1].as_dict()
         _undefine_unknown(best[0]["when"])  # names that stay unknown read a missing fact
         if not best[1].ok:
             log.warning("translation kept despite failed checks: %s", json.dumps(best[1].failures)[:300])
@@ -175,13 +183,17 @@ class Compiler:
         best: tuple[dict, prober.ProbeReport] | None = None
         best_problems: dict = {}
         n = max(1, self.parallel if self.verify else 1)
-        sources = ["groq"] * n
+        # One fast (low-reasoning) Groq call hedges against a slow medium one on complex rules.
+        fast = n > 1 and getattr(self, "supports_effort", False)
+        sources = ["groq"] * (n - 1) + (["groq-fast"] if fast else ["groq"] if n > 1 else [])
+        sources = sources or ["groq"]
         if getattr(self, "qwen_translate", False) and self.verify:
             sources.append("qwen")
         tasks = [asyncio.create_task(self._one(text, deadline, None, src)) for src in sources]
         undefined_answers: list[dict] = []
+        fast_ok = None
         try:
-            for fut in asyncio.as_completed(tasks):
+            for fut in asyncio.as_completed(tasks, timeout=max(0.1, deadline - time.monotonic() - 1.2)):
                 try:
                     rule = await fut
                 except Exception as exc:
@@ -190,9 +202,12 @@ class Compiler:
                 source = rule.pop("_source", "groq")
                 fixed, report, problems = self._check(text, rule, confirm_undefined=True)
                 fixed["_source"] = source
-                if report.ok:
+                if report.ok and source != "groq-fast":
                     best = (fixed, report)
                     break
+                if report.ok:  # fast answer passes: keep it, but wait briefly for a medium one
+                    fast_ok = (fixed, report)
+                    continue
                 if problems.get("undefined") and not problems.get("unknown") and \
                         not [f for f in report.failures if "number" in f]:
                     undefined_answers.append(fixed)
@@ -204,10 +219,14 @@ class Compiler:
                     best, best_problems = (fixed, report), problems
                 elif best is not None and not best[1].ok and len(report.failures) == len(best[1].failures):
                     pass
+        except asyncio.TimeoutError:
+            pass  # medium answers still running near the deadline: use what passed
         finally:
             for t in tasks:
                 if not t.done():
                     t.cancel()
+        if (best is None or not best[1].ok) and fast_ok is not None:
+            best = fast_ok
         if best is not None and not best[1].ok and time.monotonic() < deadline - 1.0:
             try:
                 rule = await self._one(text, deadline, self._feedback(text, best[1], best_problems))
@@ -239,7 +258,8 @@ class Compiler:
                 log.error("rule %s left out: %r", meta["id"], res)
                 continue
             compiled.append({"id": meta["id"], "priority": meta["priority"], "enabled": True,
-                             "when": res["when"], "then": res["then"], "stop": res["stop"]})
+                             "when": res["when"], "then": res["then"], "stop": res["stop"],
+                             "text": meta["text"], "source": self.source_of.get(meta["text"], "?")})
         if enabled and not compiled:
             raise CompileFailed("no enabled rule compiled")
         return compiled
@@ -329,7 +349,8 @@ def _resolve_facts(c) -> list[str]:
 
 
 def unknown_facts(rule: dict) -> list[str]:
-    return [f for f in _all_facts(rule["when"]) if f not in KNOWN_FACTS]
+    # A feature-shaped name for a window the table lacks is a legitimate undefined fact.
+    return [f for f in _all_facts(rule["when"]) if f not in KNOWN_FACTS and not is_feature_shaped(f)]
 
 
 def _all_facts(c) -> list[str]:
@@ -350,7 +371,7 @@ _WINDOW = re.compile(r"(\d+)\s+minutes?\s+before", re.I)
 
 def _undefine_unknown(c) -> None:
     if isinstance(c, dict):
-        if "fact" in c and c["fact"] not in KNOWN_FACTS:
+        if "fact" in c and c["fact"] not in KNOWN_FACTS and not is_feature_shaped(c["fact"]):
             c["fact"] = UNDEFINED
         for k in ("all", "any"):
             for x in c.get(k, []) if isinstance(c.get(k), list) else []:
@@ -431,7 +452,7 @@ CONVENTIONS (always followed by the desk):
 - "it's a transfer to a payee they have never paid before" is ONLY counterparty.is_new eq true (do not add an event.type check unless a separate condition about the kind of event is stated).
 - Outgoing payments are always said with their four kinds (transfers, MFS cash-outs, card payments, bill payments).
 - Outcome words: "approve it"/"hold it"/"decline it"; reasons "as an account takeover"=ACCOUNT_TAKEOVER, "as mule activity"=MULE_ACTIVITY, "as a social engineering scam"=SOCIAL_ENGINEERING_SCAM, "as card testing"=CARD_TESTING, "as a dormant reactivation"=DORMANT_REACTIVATION, "with no fraud reason"=NONE; "freeze the account" -> freeze true; "don't check any further rules" -> stop true; "keep checking the rest" -> stop false.
-- Use ONLY keywords listed below. If the text names something with no exact keyword (a risk score, a window that is not listed, any undefined concept), use fact "{UNDEFINED}" for that leaf, keeping the operator and value as said. Never approximate with a different window.
+- Use ONLY keywords listed below. If the text names a listed feature but with a window the table does not have (e.g. failed logins "in the 35 minutes before"), write the feature name with that window, e.g. "f.failed_logins_35m" (it reads as missing). For any other undefined concept (a risk score, anything not in the table) use fact "{UNDEFINED}". Keep the operator and value as said. Never approximate with a different window.
 - Every part of the condition is said; add nothing else.
 
 EVENT FIELD KEYWORDS (current event): {", ".join(EVENT_FIELDS)}
@@ -488,6 +509,7 @@ def _qwen_post(url: str, body: dict, timeout: float) -> dict:
 
 class GroqCompiler(Compiler):
     URL = "https://api.groq.com/openai/v1/chat/completions"
+    supports_effort = True
 
     def __init__(self, api_key: str, model: str | None = None, **kw):
         super().__init__(**kw)
@@ -513,7 +535,7 @@ class GroqCompiler(Compiler):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
 
-    async def compile_rule_raw(self, text, deadline, feedback=None):
+    async def compile_rule_raw(self, text, deadline, feedback=None, effort=None):
         if not self.api_key:
             raise RuntimeError("no GROQ_API_KEY")  # the deterministic fallback takes over
         messages = [{"role": "system", "content": SYSTEM_PROMPT},
@@ -523,7 +545,7 @@ class GroqCompiler(Compiler):
         body = {"model": self.model, "messages": messages, "temperature": 0,
                 "max_completion_tokens": self.max_tokens}
         if self.model.startswith("openai/gpt-oss"):
-            body["reasoning_effort"] = self.reasoning
+            body["reasoning_effort"] = effort or self.reasoning
         if self.use_schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {
                 "name": "compiled_rule", "strict": True, "schema": _schema()}}
