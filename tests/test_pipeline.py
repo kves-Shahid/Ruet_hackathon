@@ -274,8 +274,9 @@ def test_http_edge_cases_always_answer_json():
     assert slash == (400, {"error": "MISSING_FIELD"})
 
 
-def test_unverified_translation_is_not_cached():
+def test_unverified_translation_is_not_cached(monkeypatch):
     from app.compiler import Compiler
+    monkeypatch.setattr(Compiler, "use_fallback", False)  # isolate the LLM path
     text = "Hold it as mule activity and keep checking the rest when the amount is 5 or more."
     calls = []
 
