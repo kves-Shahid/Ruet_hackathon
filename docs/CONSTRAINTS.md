@@ -50,11 +50,11 @@ Measured facts are marked **(measured)**. Options marked ★ are the current set
 | Model download at first start | `ollama-init` one-shot pull; auditor retries while it downloads | Pre-pull on the VPS before the lock |
 | Shares CPU with the API | Ollama limited to 2 CPUs / 3 GB | `NW_QWEN_TRANSLATE=0` keeps Qwen as auditor only |
 
-## 6. Deterministic fallback (no LLM)
+## 6. Deterministic parser (off by default)
 
 | Constraint | Solution | Options |
 | --- | --- | --- |
-| LLMs can all fail (outage, quota, timeout) | `app/fallback.py` parses standard desk phrasings; used only when no LLM answer passes; never guesses **(measured: 1000/1000 edge cases with no LLM)** | ★ last resort · `NW_FALLBACK=0` (LLMs only) · `NW_FALLBACK_FIRST=1` (instant, saves tokens) |
+| LLMs can all fail (outage, quota, timeout) | Rule decisions come from the LLMs; `app/fallback.py` is test tooling (engine checked in isolation: 1000/1000) | ★ `NW_FALLBACK=0` LLMs only · `NW_FALLBACK=1` last resort · `NW_FALLBACK_FIRST=1` |
 
 | No test answers in the application | The live image preloads nothing: recorded Night 0 translations are used only by tests/CI (`NW_RECORDED_RULES` set explicitly there); the parser holds conventions, not case data | — |
 

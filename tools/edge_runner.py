@@ -2,8 +2,9 @@
 
 Modes
   in-process (default): a fresh app per run; white-box final-state checks too.
-      --compiler reference   hand-written translations, NO model (engine/ledger/ordering only)
-      --compiler nokey       the production compiler with no key: deterministic fallback only
+      --compiler reference   TEST-ONLY reference translations, no model: checks the engine,
+                             ledger and ordering in isolation (never used by the service)
+      --compiler nokey       the production compiler without a Groq key (local Qwen only)
       --compiler groq        live Groq (GROQ_API_KEY)
   --url BASE: over real HTTP against a running service (e.g. local Docker or the VPS);
       session ids get a unique suffix so reruns never collide.
@@ -78,7 +79,7 @@ class InProcess(Transport):
                     return translate(text)
             compiler = Reference()
         elif compiler_kind == "nokey":
-            compiler = GroqCompiler("")      # production path with no LLM: deterministic fallback
+            compiler = GroqCompiler("")      # no Groq key: local Qwen only (if OLLAMA_BASE_URL)
         else:
             compiler = GroqCompiler(os.environ["GROQ_API_KEY"])
         self.app = create_app(compiler)

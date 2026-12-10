@@ -115,7 +115,9 @@ class Compiler:
 
     fallback_first = os.environ.get("NW_FALLBACK_FIRST", "0") == "1"
 
-    use_fallback = os.environ.get("NW_FALLBACK", "1") == "1"
+    # Off by default: rule decisions come from the LLMs (Groq, local Qwen). NW_FALLBACK=1
+    # enables the deterministic parser as a last resort when no LLM answer passes.
+    use_fallback = os.environ.get("NW_FALLBACK", "0") == "1"
 
     def _fallback(self, text: str) -> tuple[dict, prober.ProbeReport] | None:
         """Deterministic parser for standard desk phrasings; None if it doesn't recognise the text.
@@ -592,7 +594,7 @@ def from_env(on_compiled=None) -> Compiler:
         with open(recorded_path, encoding="utf-8") as fh:
             return StaticCompiler(json.load(fh), on_compiled=on_compiled)
     if not key:
-        log.warning("GROQ_API_KEY is not set: rules are translated by the deterministic fallback only")
+        log.warning("GROQ_API_KEY is not set: rules are translated by local Qwen only (if configured)")
     comp = GroqCompiler(key, on_compiled=on_compiled)
     if recorded_path and os.path.exists(recorded_path):
         with open(recorded_path, encoding="utf-8") as fh:

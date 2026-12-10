@@ -24,8 +24,8 @@ jobs:
         run: pytest
       - name: MCP smoke test (initialize, discover, call every tool)
         run: python tools/mcp_smoke.py
-      - name: Edge suite, 1000 cases, no LLM (deterministic fallback)
-        run: python tools/edge_runner.py fixtures/edge_suite_1000.json --compiler nokey
+      - name: Edge suite, 1000 cases, engine only (test-only reference translations, no model)
+        run: python tools/edge_runner.py fixtures/edge_suite_1000.json --compiler reference
 
   docker:
     runs-on: ubuntu-latest
