@@ -47,7 +47,6 @@ class Auditor:
                                            "compiled": compiled, "probe": report})
         if not self.ollama or h in self.seen:
             return
-        self.seen.add(h)
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -55,8 +54,11 @@ class Auditor:
         if self.queue is None:
             self.queue = asyncio.Queue(self.queue_size)
             self.worker = loop.create_task(self._run())
+        if self.worker is None or self.worker.done():
+            self.worker = loop.create_task(self._run())
         try:
             self.queue.put_nowait((h, text, compiled))
+            self.seen.add(h)
         except asyncio.QueueFull:
             self._write("qwen.jsonl", {"hash": h, "status": "deferred", "text": text})
 

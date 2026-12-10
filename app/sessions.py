@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 
@@ -19,6 +20,7 @@ from .keywords import FEATURES, IN_TYPES, OUT_TYPES, is_graded_fact
 from .timeutil import dhaka, dhaka_hour_key, epoch, parse_date
 from .validation import Invalid, validate
 
+log = logging.getLogger("nightwatch.sessions")
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
 REQUEST_BUDGET_S = 7.5      # answer every request inside the grader's 8 s
 COMPILE_BUDGET_S = 6.0      # measured from the rules event's arrival
@@ -61,6 +63,7 @@ class Session:
     fraud_payees: set[str] = field(default_factory=set)
     arrival: asyncio.Event = field(default_factory=asyncio.Event)
     pump_task: asyncio.Task | None = None
+    current: Pending | None = None                # event being processed right now
 
 
 class Manager:
@@ -91,8 +94,10 @@ class Manager:
             if sess.payloads[seq] != payload:
                 return 409, {"error": "PAYLOAD_MISMATCH"}
             return sess.results[seq]
-        if seq in sess.buffer:
-            pending = sess.buffer[seq]
+        in_flight = sess.buffer.get(seq) or (
+            sess.current if sess.current is not None and sess.current.event["seq"] == seq else None)
+        if in_flight is not None:
+            pending = in_flight
             if pending.payload != payload:
                 return 409, {"error": "PAYLOAD_MISMATCH"}
             return await self._await(pending.future, arrived)
@@ -149,13 +154,16 @@ class Manager:
             if sess.next_seq in sess.buffer:
                 gap_deadline = None
                 pending = sess.buffer.pop(sess.next_seq)
+                sess.current = pending
                 try:
                     result = await self._process(sess, pending)
                 except Exception as exc:  # never wedge a night on one event
+                    log.exception("event %s/%s failed", sess.session_id, pending.event["seq"])
                     result = (500, {"error": "INTERNAL", "detail": repr(exc)[:200]})
                 seq = pending.event["seq"]
                 sess.results[seq] = result
                 sess.payloads[seq] = pending.payload
+                sess.current = None
                 if not pending.future.done():
                     pending.future.set_result(result)
                 sess.next_seq += 1
@@ -163,9 +171,15 @@ class Manager:
             if not sess.buffer:
                 return
             # A later event waits for a missing predecessor: wait for the gap.
+            for stale in [k for k in sess.buffer if k < sess.next_seq]:
+                sess.buffer.pop(stale)  # defensive: never rewind the night
+            if not sess.buffer:
+                return
             now = time.monotonic()
             if gap_deadline is None:
-                gap_deadline = now + sess.gap_timeout_s
+                # The gap is measured from when the earliest waiting event arrived, so
+                # time spent on a compile in front of it counts towards its 8 s.
+                gap_deadline = min(p.arrived for p in sess.buffer.values()) + sess.gap_timeout_s
             if now < gap_deadline:
                 sess.arrival.clear()
                 try:

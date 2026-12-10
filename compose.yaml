@@ -14,13 +14,15 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    depends_on: [api]
+    depends_on:
+      api: {condition: service_healthy}
 
   api:
     image: ${IMAGE:-nightwatch:local}
     build: .
     restart: unless-stopped
-    env_file: [./secrets/groq.env]          # GROQ_API_KEY=...  (outside git)
+    env_file:                               # GROQ_API_KEY=...  (outside git)
+      - {path: ./secrets/groq.env, required: false}
     environment:
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL-http://ollama:11434}
       QWEN_MODEL: qwen3:0.6b
@@ -40,7 +42,8 @@ services:
     profiles: [tools]
     command: ["python", "-m", "app.mcp_server"]
     stdin_open: true
-    env_file: [./secrets/groq.env]
+    env_file:
+      - {path: ./secrets/groq.env, required: false}
     volumes: [audit:/data/audit:ro]
 
 volumes:

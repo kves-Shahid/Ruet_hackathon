@@ -218,3 +218,78 @@ def test_failed_start_uses_default():
     assert out[0][0] == (422, {"error": "COMPILATION_FAILED"})
     body = out[1][0][1]
     assert body["decision"] == "HOLD" and body["matched_rules"] == [] and body["facts"] == {}
+
+
+# ---- regressions from the ECC review agents -------------------------------------------
+
+def test_duplicate_while_rules_compile_shares_the_answer_and_night_continues():
+    import time
+    from app.compiler import StaticCompiler
+
+    class Slow(StaticCompiler):
+        async def compile_rule_raw(self, text, deadline, feedback=None):
+            await asyncio.sleep(0.4)
+            return await super().compile_rule_raw(text, deadline, feedback)
+
+    upd = ev(3, "RULES_UPDATE", "22:20:00", rules={"version": "R-2", "default": {"decision": "APPROVE",
+             "reason": "NONE"}, "rules": [{"id": "R-H", "priority": 1, "enabled": True, "text": "hold big"}]})
+
+    async def go():
+        app = make_app(compiler=Slow(COMPILED))
+        await post(app, start(gap_ms=1500))
+        await post(app, transfer(2, "22:10:00", 100))
+        first = asyncio.create_task(post(app, upd))
+        await asyncio.sleep(0.1)                      # update is now being compiled
+        t0 = time.monotonic()
+        dup = await post(app, upd)                    # grader retry of the same event
+        dup_wait = time.monotonic() - t0
+        orig = await first
+        nxt = await post(app, transfer(4, "22:21:00", 20000))
+        sess = app.state.manager.sessions["S-1"]
+        return orig, dup, dup_wait, nxt, sess
+    orig, dup, dup_wait, nxt, sess = asyncio.run(go())
+    assert orig == dup == (200, {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []})
+    assert dup_wait < 0.8                              # old code stalled a full gap (1.5 s)
+    assert nxt[1]["decision"] == "HOLD" and nxt[1]["matched_rules"] == ["R-H"]
+    assert sess.next_seq == 5 and not sess.buffer and not sess.skipped
+    assert [e["seq"] for e in sess.history] == [1, 2, 3, 4]
+
+
+def test_http_edge_cases_always_answer_json():
+    from app.asgi_client import asgi_call
+
+    async def go():
+        app = make_app({})
+        return [await post(app, b"[" * 100000),
+                await post(app, b"x" * 1_000_001),
+                await asgi_call(app, "HEAD", "/health"),
+                await asgi_call(app, "GET", "/decide"),
+                await asgi_call(app, "GET", "/nope"),
+                await asgi_call(app, "POST", "/decide/", b"{}")]
+    deep, huge, head, get_decide, nope, slash = asyncio.run(go())
+    assert deep == (400, {"error": "MALFORMED_JSON"}) == huge
+    assert head[0] == 200
+    assert get_decide == (405, {"error": "METHOD_NOT_ALLOWED"})
+    assert nope == (404, {"error": "NOT_FOUND"})
+    assert slash == (400, {"error": "MISSING_FIELD"})
+
+
+def test_unverified_translation_is_not_cached():
+    from app.compiler import Compiler
+    text = "Hold it as mule activity and keep checking the rest when the amount is 5 or more."
+    calls = []
+
+    class Wrong(Compiler):
+        async def compile_rule_raw(self, text, deadline, feedback=None):
+            calls.append(1)
+            return {"when": {"fact": "event.amount", "op": "gte", "value": 6}, "decision": "HOLD",
+                    "reason": "MULE_ACTIVITY", "freeze": False, "stop": False}
+
+    async def go():
+        import time as _t
+        c = Wrong()
+        await c.compile_text(text, _t.monotonic() + 5)
+        await c.compile_text(text, _t.monotonic() + 5)
+        return c
+    c = asyncio.run(go())
+    assert text not in c.cache and len(calls) == 4      # 2 attempts each time, nothing cached

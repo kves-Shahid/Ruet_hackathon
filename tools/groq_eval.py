@@ -62,7 +62,12 @@ async def evaluate(key: str) -> tuple[bool, list[dict]]:
                 "got": final if not final_ok else None, "expected": expected if not final_ok else None,
                 "raw_got": raw if not raw_ok else None}
 
-    rows = await asyncio.gather(*(one(c) for c in cases))
+    gate = asyncio.Semaphore(int(os.environ.get("EVAL_CONCURRENCY", "3")))
+
+    async def gated(case):
+        async with gate:  # stay well under the tokens-per-minute limit
+            return await one(case)
+    rows = await asyncio.gather(*(gated(c) for c in cases))
     return all(r["final_ok"] and r["final_s"] <= COMPILE_BUDGET_S for r in rows), rows
 
 
@@ -97,6 +102,8 @@ def main() -> int:
         return 0
     print(f"compiler {COMPILER_VERSION}, model {os.environ.get('GROQ_MODEL', 'openai/gpt-oss-20b')}, "
           f"reasoning {os.environ.get('GROQ_REASONING_EFFORT', 'medium')}")
+    n0 = asyncio.run(night0_live(key))           # first, like a real night, with a fresh quota
+    print("night0 live:", "PASS" if n0 else "FAIL")
     passed, rows = asyncio.run(evaluate(key))
     raw_n = sum(r["raw_ok"] for r in rows)
     fin_n = sum(r["final_ok"] for r in rows)
@@ -112,8 +119,6 @@ def main() -> int:
             print("    expected: ", json.dumps(r["expected"], ensure_ascii=False))
     print(f"raw accuracy {raw_n}/{len(rows)}, final accuracy (with prober) {fin_n}/{len(rows)}, "
           f"worst final latency {max(r['final_s'] for r in rows)}s (budget {COMPILE_BUDGET_S}s)")
-    n0 = asyncio.run(night0_live(key))
-    print("night0 live:", "PASS" if n0 else "FAIL")
     return 0 if passed and n0 else 1
 
 

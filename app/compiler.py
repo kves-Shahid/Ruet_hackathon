@@ -9,9 +9,11 @@ expected answer is always the ACK (Rule Language §1.8).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -22,6 +24,9 @@ from .keywords import (ALL_FACTS, DECISIONS, EVENT_FIELDS, FEATURES,
                        OPERATORS, REASONS, UNDEFINED)
 
 log = logging.getLogger("nightwatch.compiler")
+# Groq calls get their own threads so nothing else (e.g. the Qwen auditor) can
+# hold up a compile that has an 8-second request behind it.
+_GROQ_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="groq")
 COMPILER_VERSION = "nw-compiler-1"
 
 
@@ -46,22 +51,31 @@ class Compiler:
         if text in self.cache:
             return self.cache[text]
         task = self.inflight.get(text)
-        if task is None or task.done() and task.exception() is not None:
+        if task is None or task.done():
             task = asyncio.create_task(self._compile_verified(text, deadline))
             self.inflight[text] = task
-        result = await asyncio.shield(task)
-        self.cache[text] = result
-        self.inflight.pop(text, None)
-        return result
+            task.add_done_callback(lambda t, k=text: self._finished(k, t))
+        rule, verified = await asyncio.shield(task)
+        return rule
 
-    async def _compile_verified(self, text: str, deadline: float) -> dict:
+    def _finished(self, text: str, task: asyncio.Task) -> None:
+        if self.inflight.get(text) is task:
+            self.inflight.pop(text, None)
+        if task.cancelled() or task.exception() is not None:
+            return
+        rule, verified = task.result()
+        if verified:  # an unverified translation is used once, never cached
+            self.cache[text] = rule
+
+    async def _compile_verified(self, text: str, deadline: float) -> tuple[dict, bool]:
         feedback = None
         best: tuple[dict, prober.ProbeReport] | None = None
         for attempt in range(2):
             if time.monotonic() > deadline - 0.3:
                 break
             try:
-                raw = await self.compile_rule_raw(text, deadline, feedback)
+                remaining = deadline - time.monotonic()
+                raw = await asyncio.wait_for(self.compile_rule_raw(text, deadline, feedback), remaining)
                 rule = normalize(raw)
             except Exception as exc:  # model/network/shape problem: retry once
                 log.warning("compile attempt %d failed: %r", attempt + 1, exc)
@@ -81,12 +95,14 @@ class Compiler:
                           '"X or less"/"no more than X" is lte, "less than X" is lt.')
         if best is None:
             raise CompileFailed(text[:80])
+        if not best[1].ok:
+            log.warning("translation kept despite failed checks: %s", json.dumps(best[1].failures)[:300])
         if self.on_compiled:
             try:
                 self.on_compiled(text, best[0], best[1].as_dict())
             except Exception:  # auditing must never break compilation
                 log.exception("audit hook failed")
-        return best[0]
+        return best[0], best[1].ok
 
     async def compile_ruleset(self, ruleset: dict, deadline: float) -> list[dict]:
         enabled = [r for r in ruleset["rules"] if r.get("enabled")]
@@ -272,7 +288,12 @@ class GroqCompiler(Compiler):
         self.api_key = api_key
         self.model = model or os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b")
         self.reasoning = os.environ.get("GROQ_REASONING_EFFORT", "medium")
-        self.use_schema = True
+        # Strict json_schema mode is off by default: measured live, Groq's validator
+        # rejected a correct nested answer, and the schema costs ~1.4K tokens per call.
+        # json_object mode + local validation + the prober is the production path.
+        self.use_schema = os.environ.get("GROQ_STRICT_SCHEMA", "0") == "1"
+        # Groq counts max_completion_tokens against tokens-per-minute, so keep it tight.
+        self.max_tokens = int(os.environ.get("GROQ_MAX_TOKENS", "2000"))
 
     def _post(self, body: dict, timeout: float) -> dict:
         req = urllib.request.Request(
@@ -288,7 +309,7 @@ class GroqCompiler(Compiler):
         if feedback:
             messages.append({"role": "user", "content": feedback})
         body = {"model": self.model, "messages": messages, "temperature": 0,
-                "max_completion_tokens": 4096}
+                "max_completion_tokens": self.max_tokens}
         if self.model.startswith("openai/gpt-oss"):
             body["reasoning_effort"] = self.reasoning
         if self.use_schema:
@@ -296,19 +317,48 @@ class GroqCompiler(Compiler):
                 "name": "compiled_rule", "strict": True, "schema": _schema()}}
         else:
             body["response_format"] = {"type": "json_object"}
-        timeout = max(0.5, deadline - time.monotonic() - 0.2)
-        try:
-            data = await asyncio.to_thread(self._post, body, timeout)
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode(errors="replace")[:500]
-            if self.use_schema and exc.code == 400:
-                # Strict mode rejected (schema support or json_validate_failed): the
-                # re-ask uses json_object mode; local validation still applies.
-                log.warning("strict schema request failed, falling back to json_object: %s", detail)
-                self.use_schema = False
-            raise RuntimeError(f"groq HTTP {exc.code}: {detail}") from None
+        loop = asyncio.get_running_loop()
+        while True:
+            timeout = max(0.5, deadline - time.monotonic() - 0.2)
+            try:
+                data = await loop.run_in_executor(_GROQ_POOL, self._post, body, timeout)
+                break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode(errors="replace")[:500]
+                if exc.code == 429:
+                    wait = _retry_after(exc, detail)
+                    if time.monotonic() + wait + 1.0 < deadline:
+                        log.warning("groq rate limited; retrying in %.2fs", wait)
+                        await asyncio.sleep(wait)
+                        continue
+                low = detail.lower()
+                if self.use_schema and exc.code == 400 and any(
+                        k in low for k in ("schema", "json_validate", "response_format")):
+                    # Strict mode rejected (schema support or json_validate_failed): the
+                    # re-ask uses json_object mode; local validation still applies.
+                    log.warning("strict schema request failed, falling back to json_object: %s", detail)
+                    self.use_schema = False
+                raise RuntimeError(f"groq HTTP {exc.code}: {detail}") from None
         content = data["choices"][0]["message"]["content"]
         return json.loads(content)
+
+
+_TRY_AGAIN = re.compile(r"try again in ([0-9.]+)(ms|s)", re.I)
+
+
+def _retry_after(exc: urllib.error.HTTPError, detail: str) -> float:
+    """Seconds to wait after a 429, from Retry-After or Groq's message; capped."""
+    header = exc.headers.get("retry-after") if exc.headers else None
+    try:
+        if header:
+            return min(5.0, max(0.1, float(header)))
+    except ValueError:
+        pass
+    m = _TRY_AGAIN.search(detail)
+    if m:
+        val = float(m.group(1)) / (1000.0 if m.group(2).lower() == "ms" else 1.0)
+        return min(5.0, max(0.1, val + 0.05))
+    return 1.0
 
 
 def from_env(on_compiled=None) -> Compiler:

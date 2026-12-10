@@ -6,3 +6,4 @@ audit/
 .env
 *.key
 secrets/
+local_run.log
