@@ -1,0 +1,90 @@
+# Night Watch — Byte City Bank's real-time rule engine
+
+Byte City AI Hackathon · RUET CSE Fest 2K27 · Mission 01.
+
+One HTTPS service with `GET /health` and `POST /decide`. It puts each banking night back
+in order, keeps every balance exact under concurrent and duplicate deliveries, turns the
+risk desk's spoken English rules into exact rules with an LLM, **verifies every translation
+deterministically**, and returns the one correct response per event.
+
+## How it works
+
+```
+Grader ─HTTPS─► Caddy ─► FastAPI (/decide)
+                           │ validate (exact 400 codes) → dedupe / 409 → per-session buffer
+                           │ SESSION_START / RULES_UPDATE: compile starts on arrival ──► Groq gpt-oss-20b
+                           ▼                                                             │
+                     per-session pump (strict seq order, gap timer)          prober: outcome words +
+                           │                                                  boundary probes N-1/N/N+1,
+                           ▼                                                  repair + one re-ask
+                     engine + ledger (Python): pipeline, features, facts             │
+                                                                       audit JSONL ──► optional Qwen (Ollama)
+MCP server (stdio, private) ─► probe_rule · replay_night · get_audit
+```
+
+| Part | File |
+| --- | --- |
+| HTTP surface, raw-body parsing | `app/api.py` |
+| Validation → exact error codes | `app/validation.py` |
+| Ordering, idempotency, ledger, pipeline, built-in facts | `app/sessions.py` |
+| Operators, rule selection, decision combination | `app/engine.py` |
+| Keyword table as data; features | `app/keywords.py`, `app/features.py` |
+| English → rule (Groq), cache, parallel compile | `app/compiler.py` |
+| Deterministic translation checks and repair | `app/prober.py` |
+| Off-path audit + Qwen proposals | `app/audit.py` |
+
+Design notes and every constraint: `docs/PLAN.md`. Spec-to-test map and open
+assumptions: `docs/contract.md`.
+
+## Run locally
+
+```bash
+pip install -r requirements-dev.txt
+export GROQ_API_KEY=...            # or NW_RECORDED_RULES=fixtures/recorded_rules.json for offline runs
+uvicorn app.api:app --host 0.0.0.0 --port 8000 --workers 1
+pytest -q                          # no network or API key needed
+```
+
+Environment: `GROQ_API_KEY`, `GROQ_MODEL` (default `openai/gpt-oss-20b`),
+`GROQ_REASONING_EFFORT` (default `medium`), `NW_RECORDED_RULES`, `AUDIT_DIR`,
+`OLLAMA_BASE_URL` (optional), `QWEN_MODEL` (default `qwen3:0.6b`).
+
+Run exactly **one** worker: all session state lives in one process.
+
+## Tests
+
+* `tests/test_night0.py` — Night 0 in grader order, with duplicates, and reversed.
+* `tests/test_pipeline.py` — races, gaps, stale/mismatch, validation, holds, capacity,
+  verdicts, freezes, internal transfers, isolation, compile failures.
+* `tests/spec/` — written by a **separate agent from the PDFs alone**, without seeing the
+  implementation, so the same model's blind spots in code and tests don't coincide.
+
+## Tech stack
+
+Python 3.12 · FastAPI · Uvicorn · asyncio · Groq API (`openai/gpt-oss-20b`, strict JSON
+schema) · Ollama + Qwen3 0.6B (optional audit) · MCP Python SDK · Docker Compose · Caddy ·
+GitHub Actions.
+
+## AI tools used
+
+* **Claude (Anthropic) via Claude Code** — coding assistant for design, implementation and
+  tests; a second Claude agent wrote `tests/spec/` independently from the specification.
+* **Groq `openai/gpt-oss-20b`** — runtime translation of English rules.
+* **Qwen3 0.6B via Ollama** — optional offline proposals of rule test cases (reviewed, never
+  authoritative).
+
+## Credits
+
+* [FastAPI](https://github.com/fastapi/fastapi), [Starlette](https://github.com/encode/starlette),
+  [Pydantic](https://github.com/pydantic/pydantic), [Uvicorn](https://github.com/encode/uvicorn) (MIT/BSD)
+* [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (MIT)
+* [Groq](https://console.groq.com) API; [gpt-oss-20b](https://huggingface.co/openai/gpt-oss-20b) (Apache-2.0)
+* [Qwen3](https://huggingface.co/Qwen/Qwen3-0.6B) (Apache-2.0) via [Ollama](https://ollama.com) (MIT)
+* [Caddy](https://caddyserver.com) (Apache-2.0), [pytest](https://pytest.org) (MIT)
+* [ECC — Everything Claude Code](https://github.com/affaan-m/ECC) by Affaan Mustafa (MIT):
+  skills and agents in `.claude/` (`verification-loop`, `ai-regression-testing`,
+  `fastapi-patterns`, `python-testing`, `tdd-workflow`, `mcp-server-patterns`,
+  `docker-patterns`, `security-review`, `team-agent-orchestration`; agents
+  `fastapi-reviewer`, `python-reviewer`, `tdd-guide`, `security-reviewer`, `spec-miner`,
+  `silent-failure-hunter`, `code-reviewer`). License: `.claude/ECC-LICENSE`.
+* Problem, rule language and Night 0 fixture: RUET CSE Fest 2K27 organizers.
