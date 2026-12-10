@@ -1,0 +1,6 @@
+# Runtime. Versions match the local test environment.
+fastapi>=0.120,<1
+starlette==1.7.0
+pydantic==2.13.5
+uvicorn[standard]==0.54.0
+mcp==2.3.0
